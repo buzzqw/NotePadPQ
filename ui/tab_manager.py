@@ -101,6 +101,10 @@ class TabBar(QTabBar):
         super().__init__(parent)
         self.setTabsClosable(True)
         self.setMovable(False)
+        # Il drag&drop dei tab è gestito dal filtro dello SplitViewManager:
+        # accettare i drop qui permette di riceverli direttamente sulla
+        # striscia invece di dipendere dall'accettazione della finestra.
+        self.setAcceptDrops(True)
         self.setUsesScrollButtons(True)
         self.setElideMode(Qt.TextElideMode.ElideRight)
         self.setExpanding(False)
@@ -131,8 +135,14 @@ class TabBar(QTabBar):
                 and (event.pos() - self._press_pos).manhattanLength()
                 >= QApplication.startDragDistance()):
             self._dragging = True
-            self._start_tab_drag(self._press_index)
-            self._press_index = -1
+            try:
+                self._start_tab_drag(self._press_index)
+            finally:
+                # drag.exec() gira in un event loop annidato: il rilascio del
+                # mouse non arriva sempre alla TabBar (drag annullato, drop
+                # rifiutato). Senza questo reset il drag resterebbe disattivo.
+                self._dragging = False
+                self._press_index = -1
             return
         super().mouseMoveEvent(event)
 
@@ -177,12 +187,18 @@ class TabBar(QTabBar):
             pass
         rect = self.tabRect(index)
         if not rect.isEmpty():
-            pixmap = QPixmap(rect.size())
-            pixmap.fill(self.palette().window().color())
+            # grab() conserva l'aspetto reale del tab (testo, icona, tema);
+            # un pixmap riempito di colore sarebbe un rettangolo anonimo.
+            pixmap = self.grab(rect)
+            if pixmap.isNull():
+                pixmap = QPixmap(rect.size())
+                pixmap.fill(self.palette().window().color())
             drag.setPixmap(pixmap)
             drag.setHotSpot(rect.center() - rect.topLeft())
-        drag.exec(Qt.DropAction.MoveAction)
-        manager.unregister_tab_drag(token)
+        try:
+            drag.exec(Qt.DropAction.MoveAction)
+        finally:
+            manager.unregister_tab_drag(token)
 
 
 class TabManager(QTabWidget):
@@ -295,7 +311,7 @@ class TabManager(QTabWidget):
         try:
             from editor.autocomplete import AutoCompleteManager
             ac = AutoCompleteManager(editor)
-            ac.set_tab_manager(self)
+            ac.set_tab_manager(self._completion_scope())
             editor._autocomplete = ac
         except Exception:
             pass
@@ -430,10 +446,7 @@ class TabManager(QTabWidget):
             self.setTabToolTip(idx, str(path))
         # Aggiorna il titolo del tab direttamente da qui quando il widget
         # segnala una modifica — TabManager è un QTabWidget e ha setTabText.
-        if hasattr(widget, "modified_changed"):
-            widget.modified_changed.connect(
-                lambda mod, w=widget: self._on_custom_tab_modified(w, mod)
-            )
+        self._connect_custom_modified(widget)
         self.setCurrentIndex(idx)
         return idx
 
@@ -585,6 +598,10 @@ class TabManager(QTabWidget):
             editor._tm_modified_slot = None
             self._editors.pop(widget, None)
             self._containers.pop(editor, None)
+        elif widget in self._custom_tabs:
+            # Anche i tab custom ricordano il proprio slot: senza disconnect
+            # ogni spostamento aggiungerebbe una connessione duplicata.
+            self._disconnect_custom_modified(widget)
         self._cancel_deferred_custom_close(widget)
         self._custom_tabs.pop(widget, None)
         self.removeTab(index)
@@ -616,14 +633,19 @@ class TabManager(QTabWidget):
 
             editor._tm_modified_slot = _on_modified_slot
             editor.modified_changed.connect(_on_modified_slot)
+            # Il completamento cross-documento deve continuare a vedere tutti
+            # i pannelli: riaggancia lo scope dopo lo spostamento.
+            ac = getattr(editor, "_autocomplete", None)
+            if ac is not None and hasattr(ac, "set_tab_manager"):
+                try:
+                    ac.set_tab_manager(self._completion_scope())
+                except Exception:
+                    pass
             if meta.get("deferred"):
                 self.set_tab_deferred(editor, True)
         elif meta.get("is_custom"):
             self._custom_tabs[widget] = meta.get("custom_path")
-            if hasattr(widget, "modified_changed"):
-                widget.modified_changed.connect(
-                    lambda mod, w=widget: self._on_custom_tab_modified(w, mod)
-                )
+            self._connect_custom_modified(widget)
 
         if widget in self._mru:
             self._mru.remove(widget)
@@ -640,16 +662,40 @@ class TabManager(QTabWidget):
         for meta in reversed(metas):
             self.attach_tab(meta)
 
-    def move_tab_widget(self, widget, index: int) -> None:
-        """Riordina un tab già presente in questo manager."""
-        old = self.indexOf(widget)
-        if old < 0 or index < 0 or index == old:
+    def _completion_scope(self):
+        """Manager usato dal completamento cross-documento.
+
+        In un editor tiling è lo SplitViewManager antenato, così il confronto
+        tra documenti attraversa tutti i pannelli. Un TabManager standalone
+        resta il proprio scope.
+        """
+        parent = self.parent()
+        while parent is not None:
+            if parent is not self and hasattr(parent, "all_editors"):
+                return parent
+            parent = parent.parent()
+        return self
+
+    def _connect_custom_modified(self, widget: QWidget) -> None:
+        if not hasattr(widget, "modified_changed"):
             return
-        if index > old:
-            index -= 1
-        meta = self.detach_tab(old)
-        if meta is not None:
-            self.attach_tab(meta, index)
+        self._disconnect_custom_modified(widget)
+
+        def _on_modified(mod, w=widget):
+            self._on_custom_tab_modified(w, mod)
+
+        widget._tm_modified_slot = _on_modified
+        widget.modified_changed.connect(_on_modified)
+
+    def _disconnect_custom_modified(self, widget: QWidget) -> None:
+        slot = getattr(widget, "_tm_modified_slot", None)
+        if slot is None:
+            return
+        try:
+            widget.modified_changed.disconnect(slot)
+        except (TypeError, RuntimeError):
+            pass
+        widget._tm_modified_slot = None
 
     def _on_close_requested(self, index: int) -> bool:
         """Request a tab close, returning False only when it was cancelled."""
@@ -736,6 +782,8 @@ class TabManager(QTabWidget):
         # Pulizia tab custom
         is_custom = container in self._custom_tabs
         self._cancel_deferred_custom_close(container)
+        if is_custom:
+            self._disconnect_custom_modified(container)
         self._custom_tabs.pop(container, None)
         self.removeTab(index)
         if is_custom:

@@ -78,10 +78,8 @@ class SpreadsheetPlugin(BasePlugin):
         """Carica il file e apre un tab spreadsheet. Chiamato da main_window.open_files."""
         from ui.spreadsheet_widget import ImportWizardDialog
 
-        # Controlla se già aperto
-        existing = self._mw._tab_manager.find_tab_by_path(path)
-        if existing is not None:
-            self._mw._tab_manager.set_current_index(existing)
+        # Controlla se già aperto (anche in un altro pannello del tiling)
+        if self._mw._tab_manager.activate_path(path):
             return
         if path in self._loading_paths:
             return

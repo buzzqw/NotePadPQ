@@ -1067,6 +1067,8 @@
     "btn_defaults": "Predeterminados"
   },
   "tooltip": {
+    "pref_tiling_enabled": "Arrastra un archivo desde el explorador: en el centro se abre aquí, en un borde se crea un panel nuevo",
+    "pref_tiling_edge_ratio": "Ancho de la zona de borde que activa la división",
     "pref_backup_on_save": "Crea una copia .bak del archivo en la misma carpeta antes de cada guardado.\nPermite recuperar la versión anterior si algo sale mal.",
     "pref_trim_trailing": "Elimina automáticamente espacios y tabulaciones al final de cada línea antes de guardar.\nRecomendado para código limpio y diffs legibles.",
     "pref_newline_eof": "Añade una línea en blanco al final si el archivo no termina con una.\nRequerido por muchas herramientas Unix y el estándar POSIX.",
@@ -1479,6 +1481,7 @@
   "split_view": {
     "panel1": "① Panel 1",
     "panel2": "② Panel 2",
+    "panel_n": "Panel {n}",
     "panel": "Vista dividida"
   },
   "build_panel": {

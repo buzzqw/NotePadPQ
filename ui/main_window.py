@@ -2004,8 +2004,8 @@ class MainWindow(QMainWindow):
         for panel_idx, panel in enumerate(panels):
             tab_m = panel.tab_manager
             if is_split:
-                m.addSection(tr("split_view.panel" + str(panel_idx + 1),
-                                default=f"Pannello {panel_idx + 1}"))
+                m.addSection(tr("split_view.panel_n", n=panel_idx + 1,
+                                default=f"Panel {panel_idx + 1}"))
             for i in range(tab_m.count()):
                 editor = tab_m.editor_at(i)
                 widget = tab_m.widget(i)
@@ -2027,10 +2027,9 @@ class MainWindow(QMainWindow):
                     act = m.addAction(label)
                     act.setCheckable(True)
                     act.setChecked(is_current)
-                    act.triggered.connect(lambda _c, p=panel, idx=i: [
-                        setattr(self._tab_manager, "_active", p),
-                        p.tab_manager.setCurrentIndex(idx),
-                    ])
+                    act.triggered.connect(
+                        lambda _c, p=panel, idx=i: self._tab_manager.activate_tab(p, idx)
+                    )
 
     # ── Menu Aiuto ────────────────────────────────────────────────────────────
 

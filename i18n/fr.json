@@ -1067,6 +1067,8 @@
     "btn_defaults": "Par défaut"
   },
   "tooltip": {
+    "pref_tiling_enabled": "Glissez un fichier depuis l'explorateur : au centre il s'ouvre ici, sur un bord un nouveau panneau est créé",
+    "pref_tiling_edge_ratio": "Largeur de la zone de bord qui déclenche la division",
     "pref_backup_on_save": "Crée une copie .bak du fichier dans le même dossier avant chaque enregistrement.\nPermet de récupérer la version précédente en cas de problème.",
     "pref_trim_trailing": "Supprime automatiquement les espaces et tabulations en fin de ligne avant l'enregistrement.\nRecommandé pour un code propre et des diffs lisibles.",
     "pref_newline_eof": "Ajoute une ligne vide à la fin si le fichier n'en a pas.\nExigé par de nombreux outils Unix et la norme POSIX.",
@@ -1479,6 +1481,7 @@
   "split_view": {
     "panel1": "① Panneau 1",
     "panel2": "② Panneau 2",
+    "panel_n": "Panneau {n}",
     "panel": "Vue divisée"
   },
   "build_panel": {

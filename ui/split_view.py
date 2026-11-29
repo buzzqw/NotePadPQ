@@ -17,7 +17,8 @@ Le scorciatoie storiche dello split a 2 pannelli continuano a funzionare.
 
 Funzionalità:
     split(orientation, clone_current)   → splitta il tile attivo
-    unsplit()                           → riunisce il tile attivo al fratello
+    unsplit() / close_tile(tile)        → chiude il pannello spostando i tab
+                                          nel fratello che sopravvive
     rotate_split()                      → ruota il branch del tile attivo
     move_to_other_panel()               → sposta la tab nel tile vicino
     set_sync_cursor(bool) / set_sync_zoom(bool)
@@ -101,30 +102,39 @@ class _PanelCorner(QWidget):
 class _TileDropOverlay(QWidget):
     """Rettangolo scuro che mostra dove verrà creato il nuovo tile.
 
-    È una finestra frameless sempre in primo piano perché un QWidget figlio
-    verrebbe coperto dal viewport di QScintilla. WA_TransparentForMouseEvents
-    lascia passare drag e click al pannello sottostante.
+    È un figlio del tile, non una finestra separata: su Wayland le finestre
+    top-level non possono essere posizionate liberamente e un overlay figlio
+    viene anche distrutto insieme al tile (niente finestre orfane).
+    WA_TransparentForMouseEvents lascia passare drag e click al pannello
+    sottostante.
     """
 
     def __init__(self, tile: _Tile):
-        flags = (Qt.WindowType.Tool
-                 | Qt.WindowType.FramelessWindowHint
-                 | Qt.WindowType.WindowStaysOnTopHint
-                 | Qt.WindowType.WindowTransparentForInput)
-        if hasattr(Qt.WindowType, "WindowDoesNotAcceptFocus"):
-            flags |= Qt.WindowType.WindowDoesNotAcceptFocus
-        super().__init__(None, flags)
+        super().__init__(tile)
         self.tile = tile
+        self._zone = ZONE_CENTER
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.hide()
 
+    def set_zone(self, zone: str) -> None:
+        if zone == self._zone:
+            return
+        self._zone = zone
+        self.update()
+
     def paintEvent(self, event) -> None:
-        # Con WA_TranslucentBackground il foglio di stile non dipinge il fondo:
-        # va disegnato esplicitamente con un pennello semi-trasparente.
         painter = QPainter(self)
+        if self._zone == ZONE_CENTER:
+            # Il centro non crea un nuovo pannello: il file si apre nel tile
+            # sotto il cursore, quindi basta un'evidenziazione soffusa.
+            painter.fillRect(self.rect(), QColor(110, 165, 255, 34))
+            painter.setPen(QPen(QColor(110, 165, 255, 150), 2))
+            painter.drawRect(self.rect().adjusted(1, 1, -1, -1))
+            return
         painter.fillRect(self.rect(), QColor(0, 0, 0, 58))
         painter.setPen(QPen(QColor(110, 165, 255, 190), 2))
         painter.drawRect(self.rect().adjusted(1, 1, -1, -1))
@@ -156,10 +166,25 @@ class _Tile(QWidget):
         self._corner.close_requested.connect(lambda: manager.close_tile(self))
 
         self._overlay = _TileDropOverlay(self)
+        self._drop_zone: str | None = None
         self.setMinimumSize(180, 100)
 
     def header(self) -> _PanelCorner:
         return self._corner
+
+    def _zone_rect(self, zone: str) -> QRect:
+        rect = self.rect()
+        half_w = rect.width() // 2
+        half_h = rect.height() // 2
+        if zone == ZONE_LEFT:
+            return QRect(0, 0, half_w, rect.height())
+        if zone == ZONE_RIGHT:
+            return QRect(half_w, 0, rect.width() - half_w, rect.height())
+        if zone == ZONE_TOP:
+            return QRect(0, 0, rect.width(), half_h)
+        if zone == ZONE_BOTTOM:
+            return QRect(0, half_h, rect.width(), rect.height() - half_h)
+        return QRect(rect)
 
     def show_drop_zone(self, zone: str) -> None:
         # Una sola anteprima alla volta: se il drag passa da un pannello
@@ -167,26 +192,23 @@ class _Tile(QWidget):
         for other in self.manager._leaves():
             if other is not self:
                 other.hide_drop_zone()
-        rect = self.rect()
-        half_w = rect.width() // 2
-        half_h = rect.height() // 2
-        origin = self.mapToGlobal(QPoint(0, 0))
-        if zone == ZONE_LEFT:
-            local = QRect(0, 0, half_w, rect.height())
-        elif zone == ZONE_RIGHT:
-            local = QRect(half_w, 0, rect.width() - half_w, rect.height())
-        elif zone == ZONE_TOP:
-            local = QRect(0, 0, rect.width(), half_h)
-        elif zone == ZONE_BOTTOM:
-            local = QRect(0, half_h, rect.width(), rect.height() - half_h)
-        else:
-            self._overlay.hide()
-            return
-        self._overlay.setGeometry(local.translated(origin))
-        self._overlay.show()
+        rect = self._zone_rect(zone)
+        self._drop_zone = zone
+        self._overlay.set_zone(zone)
+        if self._overlay.geometry() != rect:
+            self._overlay.setGeometry(rect)
+        if not self._overlay.isVisible():
+            self._overlay.raise_()
+            self._overlay.show()
 
     def hide_drop_zone(self) -> None:
+        self._drop_zone = None
         self._overlay.hide()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._drop_zone is not None and self._overlay.isVisible():
+            self._overlay.setGeometry(self._zone_rect(self._drop_zone))
 
 
 # ─── _TileBranch (nodo interno) ───────────────────────────────────────────────
@@ -228,15 +250,31 @@ class _DropEventFilter(QObject):
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
         if event.type() not in self._EVENT_TYPES:
             return False
+        # Il filtro è installato sull'intera applicazione: ignora i drag che
+        # avvengono in altre finestre (dialoghi, dock staccati, plugin).
+        try:
+            if obj.window() is not self._manager.window():
+                return False
+        except (AttributeError, RuntimeError):
+            pass
         # Ogni drop, anche fuori dai tile, deve rimuovere le anteprime: senza
         # questa rete di sicurezza l'overlay resterebbe bloccata sullo schermo.
         if event.type() == QEvent.Type.Drop:
             self._manager._hide_all_drop_zones()
+        # Il drop può arrivare a un widget che non è figlio del tile: la
+        # striscia dei tab non accetta drop, quindi l'evento risale fino alla
+        # MainWindow. In quel caso il tile si risolve dalla posizione globale.
         if isinstance(obj, _TileDropOverlay):
             tile = obj.tile
         else:
             tile = self._manager._tile_for_widget(obj)
+            if tile is None:
+                pos = self._manager._event_positions_global(obj, event)
+                if pos is not None:
+                    tile = self._manager._tile_at_global(pos)
         if tile is None:
+            if event.type() == QEvent.Type.DragLeave:
+                self._manager._hide_all_drop_zones()
             return False
         return self._manager._tile_drop_event(tile, obj, event)
 
@@ -281,6 +319,17 @@ class SplitViewManager(QWidget):
         self._sync_connections: dict = {}
         self._sync_zoom_connections: dict = {}
 
+        # Cache delle opzioni di tiling: _zone_at() viene chiamata a ogni
+        # DragMove e non deve leggere QSettings per ogni movimento del mouse.
+        self._tiling_enabled = True
+        self._tiling_edge_ratio = 0.25
+        self._load_tiling_settings()
+        try:
+            from config.settings import Settings
+            Settings.instance().settings_changed.connect(self._on_settings_changed)
+        except Exception:
+            pass
+
         root = self._new_tile()
         self._splitter.addWidget(root)
         self._root = root
@@ -295,7 +344,8 @@ class SplitViewManager(QWidget):
     # ── Albero ────────────────────────────────────────────────────────────────
 
     def _new_tile(self, tile_id: str | None = None) -> _Tile:
-        tile = _Tile(self, tr("split_view.panel", default="Pannello"))
+        tile = _Tile(self, tr("split_view.panel_n", n=1,
+                              default="Panel 1"))
         if tile_id:
             tile.id = tile_id
         tile.tab_manager._keep_empty_tab = False
@@ -305,6 +355,24 @@ class SplitViewManager(QWidget):
         self._connect_panel(tile)
         return tile
 
+    def _load_tiling_settings(self) -> None:
+        try:
+            from config.settings import Settings
+            s = Settings.instance()
+            self._tiling_enabled = bool(s.get("view/tiling_enabled", True))
+            try:
+                ratio = float(s.get("view/tiling_edge_ratio", 0.25))
+            except (TypeError, ValueError):
+                ratio = 0.25
+            self._tiling_edge_ratio = max(0.10, min(0.45, ratio))
+        except Exception:
+            self._tiling_enabled = True
+            self._tiling_edge_ratio = 0.25
+
+    def _on_settings_changed(self, key: str, value) -> None:
+        if key in ("view/tiling_enabled", "view/tiling_edge_ratio", "*"):
+            self._load_tiling_settings()
+
     def _on_last_tab_closed(self, tile: _Tile) -> None:
         """Chiude il tile quando l'ultimo tab viene chiuso dall'utente."""
         self._remove_empty_tile(tile)
@@ -313,13 +381,92 @@ class SplitViewManager(QWidget):
         """Rimuove un tile rimasto senza tab, senza lasciare tab vuoti."""
         if tile not in self._leaves() or tile.tab_manager.count() != 0:
             return
-        others = [leaf for leaf in self._leaves() if leaf is not tile]
-        if others:
-            # Conserva un pannello vicino: il tile vuoto viene assorbito.
-            self.merge_tile(others[0])
+        # Chiude solo il pannello vuoto insieme al suo branch padre: il
+        # fratello (con i suoi tab) prende il posto del branch. Non va usato
+        # merge_tile(others[0]) perché in un layout annidato "others[0]" può
+        # non essere il fratello e si rischierebbe di distruggere un pannello
+        # non correlato.
+        if self._collapse_tile(tile):
+            return
+        # Deve restare almeno un editor: un solo tab vuoto nel tile unico.
+        tile.tab_manager.new_tab()
+
+    def _collapse_tile(self, tile: _Tile) -> bool:
+        """Rimuove ``tile`` e il suo branch padre, promuovendo il fratello.
+
+        Il tile deve essere vuoto: questa operazione non sposta tab, elimina
+        solo il ramo dell'albero. Per chiudere un pannello con dei tab in esso
+        usare :meth:`close_tile`.
+        """
+        parent, idx = self._find_parent(tile)
+        if parent is None or parent.count() < 2:
+            return False
+        sibling = parent.widget(1 - idx)
+        if sibling is None:
+            return False
+        grandparent, gidx = self._find_parent(parent)
+        if grandparent is not None:
+            gidx = grandparent.indexOf(parent)
+
+        tile.setParent(None)
+        parent.setParent(None)
+        if grandparent is None:
+            while self._splitter.count():
+                self._splitter.widget(0).setParent(None)
+            self._splitter.addWidget(sibling)
+            self._root = sibling
         else:
-            # Deve restare almeno un editor: un solo tab vuoto nel tile unico.
-            tile.tab_manager.new_tab()
+            grandparent.insertWidget(
+                max(0, min(gidx, grandparent.count())), sibling
+            )
+
+        if self._active is tile:
+            sibling_leaves = self._leaves(sibling)
+            self._active = sibling_leaves[0] if sibling_leaves else None
+        # Un drag di tab può essere in corso mentre il pannello viene chiuso:
+        # i token che puntano al tile eliminato non devono più essere usati.
+        self._tab_drags = {
+            token: info for token, info in self._tab_drags.items()
+            if info[0] is not tile
+        }
+        tile.deleteLater()
+        parent.deleteLater()
+        self._refresh_aliases()
+        return True
+
+    def _discard_subtree(self, node) -> None:
+        """Segnala la chiusura degli editor di un sotto-albero in demolizione.
+
+        Usato prima di sostituire la radice (restore del layout): senza questo
+        MainWindow resterebbe con riferimenti a loader/salvataggi in corso di
+        editor che stanno per essere distrutti.
+        """
+        if isinstance(node, _Tile):
+            for editor in list(node.tab_manager.all_editors()):
+                try:
+                    node.tab_manager.tab_closed.emit(editor)
+                except RuntimeError:
+                    pass
+            node.tab_manager._editors.clear()
+            node.tab_manager._containers.clear()
+            node.tab_manager._custom_tabs.clear()
+            node.hide_drop_zone()
+            return
+        if node is not None:
+            for i in range(node.count()):
+                self._discard_subtree(node.widget(i))
+
+    def compact_empty_tiles(self) -> None:
+        """Elimina i pannelli rimasti vuoti dopo un ripristino di sessione."""
+        while len(self._leaves()) > 1:
+            empty = next((t for t in self._leaves()
+                          if t.tab_manager.count() == 0), None)
+            if empty is None:
+                break
+            self._remove_empty_tile(empty)
+        leaves = self._leaves()
+        if leaves and leaves[0].tab_manager.count() == 0:
+            leaves[0].tab_manager.new_tab()
 
     def _leaves(self, node=None) -> list[_Tile]:
         node = self._root if node is None else node
@@ -399,14 +546,18 @@ class SplitViewManager(QWidget):
             self._active = leaves[0]
         for i, tile in enumerate(leaves):
             tile.header().set_label(
-                tr("split_view.panel" + str(i + 1),
-                   default=f"Pannello {i + 1}")
+                tr("split_view.panel_n", n=i + 1, default=f"Panel {i + 1}")
             )
             tile.header().setVisible(len(leaves) > 1)
+        # Il layout può essere cambiato mentre la sincronizzazione è attiva:
+        # ricollega i nuovi editor e scollega quelli dei tile eliminati.
+        self._rebuild_sync()
 
     def _replace_root(self, node) -> None:
         old = self._root
+        self._tab_drags.clear()
         if old is not None:
+            self._discard_subtree(old)
             while self._splitter.count():
                 self._splitter.widget(0).setParent(None)
             old.setParent(None)
@@ -474,6 +625,28 @@ class SplitViewManager(QWidget):
                 return tile, idx
         return None
 
+    def activate_tab(self, tile: _Tile, idx: int) -> None:
+        """Attiva un tab in un tile specifico (non necessariamente l'attivo)."""
+        if tile is None or tile not in self._leaves():
+            return
+        if idx < 0 or idx >= tile.tab_manager.count():
+            return
+        self.set_active_tile(tile)
+        tile.tab_manager.setCurrentIndex(idx)
+
+    def activate_path(self, path: Path) -> bool:
+        """Attiva il tab che mostra ``path`` in qualunque pannello.
+
+        Sostituisce la combinazione find_tab_by_path() + set_current_index(),
+        che applicava l'indice del tile trovato al tile attivo (sbagliato
+        quando il file era aperto in un altro pannello).
+        """
+        found = self.find_tab(path)
+        if found is None:
+            return False
+        self.activate_tab(found[0], found[1])
+        return True
+
     def set_current_index(self, idx: int) -> None:
         if self._active:
             self._active.tab_manager.set_current_index(idx)
@@ -481,15 +654,15 @@ class SplitViewManager(QWidget):
     def set_current_editor(self, editor) -> None:
         tile = self.tile_for_editor(editor)
         if tile is not None:
-            self._active = tile
+            self.set_active_tile(tile)
             tile.tab_manager.set_current_editor(editor)
 
     def set_active_tile(self, tile: _Tile) -> None:
         if tile in self._leaves():
             self._active = tile
-            ed = tile.tab_manager.current_editor()
-            if ed is not None:
-                self.current_editor_changed.emit(ed)
+            # Emette anche None: un tile vuoto non deve lasciare MainWindow
+            # agganciata all'editor del pannello precedente.
+            self.current_editor_changed.emit(tile.tab_manager.current_editor())
 
     def close_current_tab(self) -> None:
         if self._active:
@@ -556,11 +729,15 @@ class SplitViewManager(QWidget):
     # ── Split / merge ────────────────────────────────────────────────────────
 
     def _balance(self, branch: _TileBranch, orientation) -> None:
-        total = (branch.width() if orientation == SPLIT_SIDE_BY_SIDE
-                 else branch.height())
-        if total > 360:
-            half = total // 2
-            branch.setSizes([half, total - half])
+        try:
+            total = (branch.width() if orientation == SPLIT_SIDE_BY_SIDE
+                     else branch.height())
+            if total > 360:
+                half = total // 2
+                branch.setSizes([half, total - half])
+        except RuntimeError:
+            # Il branch è stato distrutto prima che il timer a 0 ms scattasse.
+            pass
 
     def split_tile(self, tile: _Tile | None, orientation, *, paths=None,
                    clone: bool = False) -> _Tile:
@@ -600,8 +777,6 @@ class SplitViewManager(QWidget):
 
         self._active = new_tile
         self._refresh_aliases()
-        if self._sync_zoom:
-            self.set_sync_zoom(True)
         return new_tile
 
     def split(self, orientation: Qt.Orientation = SPLIT_SIDE_BY_SIDE,
@@ -623,13 +798,7 @@ class SplitViewManager(QWidget):
 
         for sibling in siblings:
             for leaf in self._leaves(sibling):
-                metas = []
-                for i in range(leaf.tab_manager.count() - 1, -1, -1):
-                    meta = leaf.tab_manager.detach_tab(i)
-                    if meta is not None:
-                        metas.append(meta)
-                for meta in reversed(metas):
-                    tile.tab_manager.attach_tab(meta)
+                tile.tab_manager.transfer_all_from(leaf.tab_manager)
 
         # Stacca tile dal branch, poi rimuove il branch dall'albero.
         tile.setParent(None)
@@ -661,34 +830,53 @@ class SplitViewManager(QWidget):
             self._root = new_root
         self._active = tile
         self._refresh_aliases()
-        if self._sync_zoom:
-            self.set_sync_zoom(True)
 
     def _hide_all_drop_zones(self) -> None:
         for tile in self._leaves():
             tile.hide_drop_zone()
 
-    def close_tile(self, tile: _Tile) -> None:
-        if len(self._leaves()) <= 1:
-            return
-        self.merge_tile(tile)
+    def close_tile(self, tile: _Tile) -> bool:
+        """Chiude un pannello spostando i suoi tab nel fratello.
+
+        Il pannello che sopravvive è il fratello (con la sua posizione e le
+        sue dimensioni): è il comportamento atteso quando si preme ✕ o
+        Ctrl+Alt+W. Nessun documento viene chiuso, quindi non serve un
+        prompt di salvataggio.
+        """
+        if tile is None or tile not in self._leaves() or len(self._leaves()) <= 1:
+            return False
+        parent, idx = self._find_parent(tile)
+        if parent is None:
+            return False
+        sibling = parent.widget(1 - idx)
+        sibling_leaves = self._leaves(sibling)
+        if not sibling_leaves:
+            return False
+        destination = sibling_leaves[0]
+        destination.tab_manager.transfer_all_from(tile.tab_manager)
+        if not self._collapse_tile(tile):
+            return False
+        self.set_active_tile(destination)
+        return True
 
     def unsplit(self) -> None:
         if self._active is not None:
-            self.merge_tile(self._active)
+            self.close_tile(self._active)
 
     def rotate_split(self) -> None:
         parent, _ = self._find_parent(self._active)
         if parent is None:
-            orientation = (SPLIT_SIDE_BY_SIDE if self._active.width() >= self._active.height()
+            # Nessuno split: crea il primo pannello nell'orientamento scelto,
+            # senza ruotarlo subito nell'opposto.
+            orientation = (SPLIT_SIDE_BY_SIDE
+                           if self._active.width() >= self._active.height()
                            else SPLIT_TOP_BOTTOM)
             self.split_tile(self._active, orientation)
-            parent, _ = self._find_parent(self._active)
-        if parent is not None:
-            new = (SPLIT_TOP_BOTTOM if parent.orientation() == SPLIT_SIDE_BY_SIDE
-                   else SPLIT_SIDE_BY_SIDE)
-            parent.setOrientation(new)
-            QTimer.singleShot(0, lambda b=parent, o=new: self._balance(b, o))
+            return
+        new = (SPLIT_TOP_BOTTOM if parent.orientation() == SPLIT_SIDE_BY_SIDE
+               else SPLIT_SIDE_BY_SIDE)
+        parent.setOrientation(new)
+        QTimer.singleShot(0, lambda b=parent, o=new: self._balance(b, o))
 
     def is_split(self) -> bool:
         return len(self._leaves()) > 1
@@ -713,7 +901,11 @@ class SplitViewManager(QWidget):
 
     def move_tab(self, src: _Tile, dst: _Tile, widget, index: int = -1) -> None:
         src_tm = src.tab_manager
-        old_index = src_tm.indexOf(widget)
+        try:
+            old_index = src_tm.indexOf(widget)
+        except RuntimeError:
+            # Tile distrutto durante un drag (layout cambiato nel frattempo).
+            return
         if old_index < 0:
             return
         if src is dst:
@@ -745,22 +937,19 @@ class SplitViewManager(QWidget):
             orientation = (SPLIT_SIDE_BY_SIDE if tile.width() >= tile.height()
                            else SPLIT_TOP_BOTTOM)
             dst = self.split_tile(tile, orientation)
+            # Il pannello di partenza non deve sparire subito dopo: senza un
+            # tab verrebbe rimosso e lo split appena creato si richiuderebbe.
+            if tile.tab_manager.count() <= 1:
+                tile.tab_manager.new_tab()
         self.move_tab(tile, dst, widget)
 
     # ── Drag & drop ──────────────────────────────────────────────────────────
 
-    @staticmethod
-    def _zone_at(tile: _Tile, position) -> str:
+    def _zone_at(self, tile: _Tile, position) -> str:
         rect = tile.rect()
         if rect.width() <= 0 or rect.height() <= 0:
             return ZONE_CENTER
-        ratio = 0.25
-        try:
-            from config.settings import Settings
-            ratio = float(Settings.instance().get("view/tiling_edge_ratio", 0.25))
-        except Exception:
-            ratio = 0.25
-        ratio = max(0.10, min(0.45, ratio))
+        ratio = self._tiling_edge_ratio
         dx = position.x() / rect.width()
         dy = position.y() / rect.height()
         distances = {
@@ -773,6 +962,35 @@ class SplitViewManager(QWidget):
         if distances[nearest] < ratio:
             return nearest
         return ZONE_CENTER
+
+    @staticmethod
+    def _over_tab_bar(tile: _Tile, global_pos) -> bool:
+        """True se il punto globale cade sulla striscia dei tab del tile."""
+        bar = tile.tab_manager.tabBar()
+        if bar is None or not bar.isVisible():
+            return False
+        return bar.rect().contains(bar.mapFromGlobal(global_pos))
+
+    def _tile_at_global(self, global_pos) -> _Tile | None:
+        """Tile visibile sotto una posizione globale dello schermo."""
+        for tile in self._leaves():
+            if not tile.isVisible() or tile.width() <= 0 or tile.height() <= 0:
+                continue
+            if tile.rect().contains(tile.mapFromGlobal(global_pos)):
+                return tile
+        return None
+
+    @staticmethod
+    def _event_positions_global(obj, event):
+        """Posizione globale di un evento di drag, se il tipo la espone."""
+        try:
+            return event.globalPosition().toPoint()
+        except AttributeError:
+            pass
+        try:
+            return obj.mapToGlobal(event.position().toPoint())
+        except Exception:
+            return None
 
     def _is_special_editor_drop(self, editor, mime) -> bool:
         """Immagini LaTeX/Markdown e .tex interno: gestione storica dell'editor."""
@@ -804,17 +1022,18 @@ class SplitViewManager(QWidget):
     def _tile_drop_event(self, tile: _Tile, obj, event) -> bool:
         from ui.tab_manager import TILING_TAB_MIME
 
-        try:
-            from config.settings import Settings
-            enabled = bool(Settings.instance().get("view/tiling_enabled", True))
-        except Exception:
-            enabled = True
-        if not enabled:
-            return False
-
         mime = event.mimeData()
         kind = event.type()
         drop_pos, global_pos = self._event_positions(tile, obj, event)
+        # Con il tiling disattivato restano possibili spostamento e riordino
+        # dei tab, ma un drop non crea mai un nuovo pannello.
+        zone = (self._zone_at(tile, drop_pos) if self._tiling_enabled
+                else ZONE_CENTER)
+        # La striscia dei tab è nella fascia alta del tile: senza questo
+        # controllo un drop su di essa verrebbe letto come ZONE_TOP e
+        # creerebbe uno split invece di inserire/muovere il tab.
+        if self._over_tab_bar(tile, global_pos):
+            zone = ZONE_CENTER
 
         if mime.hasFormat(TILING_TAB_MIME):
             if kind == QEvent.Type.DragLeave:
@@ -827,17 +1046,21 @@ class SplitViewManager(QWidget):
                 if info is None:
                     return False
                 src, widget = info
-                zone = self._zone_at(tile, drop_pos)
                 if zone == ZONE_CENTER:
                     bar = tile.tab_manager._tab_bar
                     index = bar.tabAt(bar.mapFromGlobal(global_pos))
+                    if src is tile and index < 0:
+                        # Drop nell'area di testo dello stesso pannello:
+                        # non è un riordino, lascia l'ordine invariato.
+                        event.acceptProposedAction()
+                        return True
                     self.move_tab(src, tile, widget, index)
                 else:
                     dst = self.split_tile(tile, _ZONE_ORIENTATION[zone])
                     self.move_tab(src, dst, widget)
                 event.acceptProposedAction()
                 return True
-            tile.show_drop_zone(self._zone_at(tile, drop_pos))
+            tile.show_drop_zone(zone)
             event.acceptProposedAction()
             return True
 
@@ -856,7 +1079,6 @@ class SplitViewManager(QWidget):
 
         if kind == QEvent.Type.Drop:
             tile.hide_drop_zone()
-            zone = self._zone_at(tile, drop_pos)
             paths = [Path(u.toLocalFile()) for u in mime.urls() if u.isLocalFile()]
             win = self.window()
             if paths and hasattr(win, "open_files"):
@@ -867,23 +1089,22 @@ class SplitViewManager(QWidget):
             event.acceptProposedAction()
             return True
 
-        tile.show_drop_zone(self._zone_at(tile, drop_pos))
+        tile.show_drop_zone(zone)
         event.acceptProposedAction()
         return True
 
     def _event_positions(self, tile: _Tile, obj, event):
-        """Coordinate del drop nel tile e sullo schermo.
+        """Coordinate del drop nel sistema del tile e sullo schermo.
 
-        Se il ricevitore è l'overlay (finestra separata) le coordinate sono
-        relative all'overlay e vanno riconvertite nel sistema del tile.
+        Le coordinate native dell'evento sono relative al widget che lo
+        riceve (viewport dell'editor, tab bar o MainWindow): vanno sempre
+        convertite in coordinate del tile, altrimenti la zona di bordo
+        risulterebbe sfalsata dell'altezza della tab bar.
         """
         try:
             raw = event.position()
             global_pos = obj.mapToGlobal(raw.toPoint())
-            if isinstance(obj, _TileDropOverlay):
-                local = tile.mapFromGlobal(global_pos)
-            else:
-                local = raw
+            local = tile.mapFromGlobal(global_pos)
         except Exception:
             global_pos = tile.mapToGlobal(QPoint(0, 0))
             local = QPoint(0, 0)
@@ -1058,13 +1279,17 @@ class SplitViewManager(QWidget):
     def _apply_saved_sizes(self, widget, state) -> None:
         if not isinstance(widget, _TileBranch) or not isinstance(state, dict):
             return
-        sizes = state.get("sizes")
-        if isinstance(sizes, list) and len(sizes) == 2:
-            widget.setSizes([int(sizes[0]), int(sizes[1])])
-        children = state.get("children", [])
-        if isinstance(children, list):
-            for i in range(min(widget.count(), len(children))):
-                self._apply_saved_sizes(widget.widget(i), children[i])
+        try:
+            sizes = state.get("sizes")
+            if isinstance(sizes, list) and len(sizes) == 2:
+                widget.setSizes([int(sizes[0]), int(sizes[1])])
+            children = state.get("children", [])
+            if isinstance(children, list):
+                for i in range(min(widget.count(), len(children))):
+                    self._apply_saved_sizes(widget.widget(i), children[i])
+        except RuntimeError:
+            # Layout sostituito prima che il timer differito scattasse.
+            pass
 
     def active_tile_id(self) -> str | None:
         return self._active.id if self._active else None

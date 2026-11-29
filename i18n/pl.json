@@ -1067,6 +1067,8 @@
     "btn_defaults": "Domyślne"
   },
   "tooltip": {
+    "pref_tiling_enabled": "Przeciągnij plik z przeglądarki plików: na środku otworzy się tutaj, na krawędzi utworzy nowy panel",
+    "pref_tiling_edge_ratio": "Szerokość strefy krawędzi wyzwalającej podział",
     "pref_backup_on_save": "Przed każdym zapisem tworzy kopię .bak w tym samym folderze.\nUmożliwia przywrócenie poprzedniej wersji w razie błędu.",
     "pref_trim_trailing": "Automatycznie usuwa spacje i tabulacje na końcu każdej linii przed zapisem.\nZalecane dla czystego kodu i czytelnych diff-ów.",
     "pref_newline_eof": "Dodaje pustą linię na końcu pliku, jeśli jej nie ma.\nWymagane przez wiele narzędzi Unix i standard POSIX.",
@@ -1479,6 +1481,7 @@
   "split_view": {
     "panel1": "① Panel 1",
     "panel2": "② Panel 2",
+    "panel_n": "Panel {n}",
     "panel": "Widok podzielony"
   },
   "build_panel": {

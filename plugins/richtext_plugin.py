@@ -121,10 +121,8 @@ class RichTextPlugin(BasePlugin):
             )
             return
 
-        # Controlla se già aperto
-        existing = self._mw._tab_manager.find_tab_by_path(path)
-        if existing is not None:
-            self._mw._tab_manager.set_current_index(existing)
+        # Controlla se già aperto (anche in un altro pannello del tiling)
+        if self._mw._tab_manager.activate_path(path):
             return
 
         self._maybe_show_format_warning(path)

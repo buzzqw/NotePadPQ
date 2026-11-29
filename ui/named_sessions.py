@@ -85,7 +85,9 @@ def save_named_session(name: str, main_window: MainWindow) -> bool:
     }
     if hasattr(tm, "layout_state"):
         data["layout"] = tm.layout_state()
-        data["current_tile"] = tm.active_tile_id()
+        active_tile = tm.active_tile_id()
+        if active_tile:
+            data["current_tile"] = active_tile
     for editor in tm.all_editors():
         if editor.file_path and editor.file_path.exists():
             line, col = editor.getCursorPosition()
@@ -107,8 +109,12 @@ def save_named_session(name: str, main_window: MainWindow) -> bool:
         return False
 
 
-def load_named_session(name: str, main_window: MainWindow) -> bool:
-    """Carica la sessione con il nome dato."""
+def load_named_session(name: str, main_window: MainWindow) -> bool | None:
+    """Carica la sessione con il nome dato.
+
+    Restituisce True se caricata, False in caso di errore e None se l'utente
+    ha annullato il salvataggio dei documenti correnti.
+    """
     safe = _safe_session_name(name)
     if not safe:
         return False
@@ -121,6 +127,11 @@ def load_named_session(name: str, main_window: MainWindow) -> bool:
 
     tm = main_window._tab_manager
     if isinstance(data.get("layout"), dict) and hasattr(tm, "restore_layout"):
+        # Caricare una sessione con layout sostituisce quella corrente:
+        # chiudi prima i documenti con il normale flusso Save/Discard/Cancel.
+        # Se l'utente annulla, non viene toccato nulla.
+        if not tm.close_all_tabs():
+            return None
         try:
             tm.restore_layout(data["layout"])
         except Exception:
@@ -137,14 +148,20 @@ def load_named_session(name: str, main_window: MainWindow) -> bool:
                 positions_are_one_based=False,
             )
 
+    if hasattr(tm, "compact_empty_tiles"):
+        try:
+            tm.compact_empty_tiles()
+        except Exception:
+            pass
+
     if data.get("current_tile") and hasattr(tm, "set_active_tile_id"):
         tm.set_active_tile_id(data["current_tile"])
     idx = data.get("current_index", 0)
-    if 0 <= idx < tm.count():
-        if tm._active is not None and idx < tm._active.tab_manager.count():
-            tm._active.tab_manager.setCurrentIndex(idx)
-        else:
-            tm.setCurrentIndex(idx)
+    active = getattr(tm, "_active", None)
+    if active is not None and 0 <= idx < active.tab_manager.count():
+        active.tab_manager.setCurrentIndex(idx)
+    elif 0 <= idx < tm.count():
+        tm.set_current_index(idx)
     return True
 
 
@@ -222,10 +239,13 @@ class NamedSessionsDialog(QDialog):
         name = self._selected_name()
         if not name:
             return
-        if not load_named_session(name, self._mw):
-            QMessageBox.warning(self, tr("named_sessions.error_title"), tr("named_sessions.load_error", name=name))
-        else:
+        result = load_named_session(name, self._mw)
+        if result is False:
+            QMessageBox.warning(self, tr("named_sessions.error_title"),
+                                tr("named_sessions.load_error", name=name))
+        elif result:
             self.accept()
+        # None = salvataggio annullato dall'utente: lascia aperto il dialogo.
 
     def _on_delete(self) -> None:
         name = self._selected_name()

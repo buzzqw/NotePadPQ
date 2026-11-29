@@ -155,6 +155,7 @@ class RichTextTabCloseTests(unittest.TestCase):
     class Manager:
         _defer_custom_close = TabManager._defer_custom_close
         _cancel_deferred_custom_close = TabManager._cancel_deferred_custom_close
+        _disconnect_custom_modified = TabManager._disconnect_custom_modified
         _on_close_requested = TabManager._on_close_requested
         _close_tab_at = TabManager._close_tab_at
 

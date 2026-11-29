@@ -1639,6 +1639,7 @@
   "split_view": {
     "panel1": "① Pannello 1",
     "panel2": "② Pannello 2",
+    "panel_n": "Pannello {n}",
     "panel": "Vista divisa"
   },
   "build_panel": {

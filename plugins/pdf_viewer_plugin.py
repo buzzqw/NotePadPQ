@@ -59,9 +59,7 @@ class PdfViewerPlugin(BasePlugin):
             )
             return
 
-        existing = self._mw._tab_manager.find_tab_by_path(path)
-        if existing is not None:
-            self._mw._tab_manager.set_current_index(existing)
+        if self._mw._tab_manager.activate_path(path):
             return
 
         widget = PdfViewerWidget(path, parent=self._mw, main_window=self._mw)

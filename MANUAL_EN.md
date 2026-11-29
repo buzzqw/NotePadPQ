@@ -957,13 +957,14 @@ Divides the editor area into two panels for working on two files (or two points 
 The editor can be divided into any number of panels by drag & drop.
 
 - Drag a file from the **File Browser** into the editor area:
-  - in the **centre** of a panel, the file opens in that panel;
-  - on an **edge** (left, right, top, bottom), a new panel is created: a dark overlay previews where it will be placed.
+  - in the **centre** of a panel (or onto its tab strip), the file opens in that panel;
+  - on an **edge** (left, right, top, bottom), a new panel is created: a dark overlay previews where it will be placed. In the centre the overlay highlights the whole panel.
 - Splits are recursive: dropping another file near the bottom of an already split panel splits only that panel.
-- You can **drag a tab** from one panel to another: the editor is moved without losing its undo history, file watcher or lexer state.
+- You can **drag a tab** from one panel to another (including onto its tab strip): the editor is moved without losing its undo history, file watcher or lexer state.
 - Closing or moving away the last tab of a panel **closes the panel** itself: no empty tabs are created. Only the last remaining panel keeps an empty tab.
-- `Ctrl+Alt+2`/`Ctrl+Alt+3` split the active panel; `Ctrl+Alt+1` merges it with its neighbours (adopting their tabs); `Ctrl+Alt+W` closes the active panel.
-- The panel layout is saved in the session and restored at startup.
+- `Ctrl+Alt+2`/`Ctrl+Alt+3` split the active panel; `Ctrl+Alt+1` closes the active panel moving its tabs into the adjacent one; `Ctrl+Alt+W` does the same from the menu.
+- The panel layout is saved in the session and restored at startup. Loading a named session first closes current documents through the normal Save/Discard/Cancel flow, then restores the saved layout.
+- With tiling disabled, tab moving and reordering still work: only new drag & drop splits are turned off.
 
 Preferences → Editor lets you disable tiling or adjust the width of the edge zone that triggers a split.
 

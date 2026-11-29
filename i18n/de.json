@@ -1067,6 +1067,8 @@
     "btn_defaults": "Standard"
   },
   "tooltip": {
+    "pref_tiling_enabled": "Ziehe eine Datei aus dem Dateibrowser: In der Mitte wird sie hier geöffnet, an einem Rand entsteht ein neuer Bereich",
+    "pref_tiling_edge_ratio": "Breite der Randzone, die einen Split auslöst",
     "pref_backup_on_save": "Erstellt vor jedem Speichern eine .bak-Kopie im selben Ordner.\nErmöglicht die Wiederherstellung der vorherigen Version bei Fehlern.",
     "pref_trim_trailing": "Entfernt beim Speichern automatisch Leerzeichen und Tabulatoren am Zeilenende.\nEmpfohlen für sauberen Code und lesbare Diffs.",
     "pref_newline_eof": "Fügt am Ende eine Leerzeile hinzu, falls die Datei noch keine hat.\nVon vielen Unix-Tools und dem POSIX-Standard gefordert.",
@@ -1479,6 +1481,7 @@
   "split_view": {
     "panel1": "① Bereich 1",
     "panel2": "② Bereich 2",
+    "panel_n": "Bereich {n}",
     "panel": "Geteilte Ansicht"
   },
   "build_panel": {

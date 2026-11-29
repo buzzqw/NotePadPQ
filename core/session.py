@@ -28,8 +28,13 @@ def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _valid_tiling_layout(node: object) -> bool:
+_MAX_TILING_DEPTH = 24
+
+
+def _valid_tiling_layout(node: object, depth: int = 0) -> bool:
     """Valida l'albero di tile dell'editor (layout ricorsivo)."""
+    if depth > _MAX_TILING_DEPTH:
+        return False
     if not isinstance(node, dict):
         return False
     kind = node.get("type")
@@ -39,11 +44,13 @@ def _valid_tiling_layout(node: object) -> bool:
         if node.get("orientation") not in ("horizontal", "vertical"):
             return False
         sizes = node.get("sizes", [])
-        if not isinstance(sizes, list) or any(not _is_int(s) for s in sizes):
+        if (not isinstance(sizes, list) or len(sizes) not in (0, 2)
+                or any(not _is_int(s) or s <= 0 for s in sizes)):
             return False
         children = node.get("children", [])
         return (isinstance(children, list) and len(children) == 2
-                and all(_valid_tiling_layout(child) for child in children))
+                and all(_valid_tiling_layout(child, depth + 1)
+                        for child in children))
     return False
 
 
@@ -83,6 +90,8 @@ def _valid_session(data: object) -> bool:
         if any(field in entry and not _is_int(entry[field]) for field in ("line", "col")):
             return False
         if "encoding" in entry and not isinstance(entry["encoding"], str):
+            return False
+        if "tile" in entry and not isinstance(entry["tile"], str):
             return False
     return True
 
@@ -158,7 +167,9 @@ class Session:
         if hasattr(tab_manager, "layout_state"):
             try:
                 data["layout"] = tab_manager.layout_state()
-                data["current_tile"] = tab_manager.active_tile_id()
+                active_tile = tab_manager.active_tile_id()
+                if active_tile:
+                    data["current_tile"] = active_tile
             except Exception:
                 pass
 
@@ -202,12 +213,17 @@ class Session:
                         editor._session_buffer_name = buf_path.name
                         editor._session_buffer_hash = content_hash
                     line, col = editor.get_cursor_position_1based()
-                    data["unsaved_buffers"].append({
+                    entry = {
                         "buffer_file": buf_path.name,
                         "line":        line,
                         "col":         col,
                         "encoding":    editor.encoding,
-                    })
+                    }
+                    if hasattr(tab_manager, "tile_id_for_editor"):
+                        tile_id = tab_manager.tile_id_for_editor(editor)
+                        if tile_id:
+                            entry["tile"] = tile_id
+                    data["unsaved_buffers"].append(entry)
                     saved_buffer_names.add(buf_path.name)
                 except Exception as e:
                     print(f"[session] Buffer non salvato non persistito: {e}")
@@ -349,7 +365,13 @@ class Session:
                     content = buf_path.read_text(encoding="utf-8")
                     if not content:
                         continue
-                    editor = main_window._tab_manager.new_tab()
+                    kwargs = {}
+                    tile_id = entry.get("tile")
+                    if tile_id and hasattr(manager, "tile_by_id"):
+                        tile = manager.tile_by_id(tile_id)
+                        if tile is not None:
+                            kwargs["tile_id"] = tile.id
+                    editor = main_window._tab_manager.new_tab(**kwargs)
                     editor.set_encoding(entry.get("encoding", "UTF-8"))
                     # Carica il contenuto senza resettare il flag modified
                     editor.blockSignals(True)
@@ -367,16 +389,24 @@ class Session:
                 except Exception as e:
                     print(f"[session] Buffer non salvato non ripristinato ({buf_file}): {e}")
 
+        # Un tile può essere rimasto vuoto (solo file non più esistenti o
+        # solo buffer senza path): va rimosso prima di scegliere l'attivo.
+        if hasattr(manager, "compact_empty_tiles"):
+            try:
+                manager.compact_empty_tiles()
+            except Exception:
+                pass
+
         # Ripristina tile e tab attivi
         active_id = data.get("current_tile")
         if active_id and hasattr(manager, "set_active_tile_id"):
             manager.set_active_tile_id(active_id)
         idx = data.get("current_index", 0)
-        if 0 <= idx < main_window._tab_manager.count():
-            if manager._active is not None and idx < manager._active.tab_manager.count():
-                manager._active.tab_manager.setCurrentIndex(idx)
-            else:
-                main_window._tab_manager.set_current_index(idx)
+        active = getattr(manager, "_active", None)
+        if active is not None and 0 <= idx < active.tab_manager.count():
+            active.tab_manager.setCurrentIndex(idx)
+        elif 0 <= idx < main_window._tab_manager.count():
+            main_window._tab_manager.set_current_index(idx)
 
         # Prefetch in idle dei tab differiti rimasti (uno per volta, con pausa
         # quando l'utente interagisce e budget RAM). Vedi MainWindow._prefetch_tick.

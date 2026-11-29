@@ -124,6 +124,78 @@ class LSPCompletionTest(unittest.TestCase):
         self.manager._on_lsp_user_list_selection(20, "result")
         self.assertEqual(self.editor.text(), "result_value")
 
+    def test_dismissed_popup_discards_pending_lsp_response(self):
+        client = _CompletionClient()
+        self.editor._lsp_client = client
+        self.manager.set_level(AutoCompleteLevel.LSP, True)
+        self.editor.resize(600, 400)
+        self.editor.show()
+        self.editor.setText("res")
+        self.editor.setCursorPosition(0, 3)
+        self.app.processEvents()
+
+        self.manager._request_lsp_completions()
+        self.assertEqual(len(client.requests), 1)
+        self.editor.showUserList(30, ["result"])
+        self.app.processEvents()
+        self.assertIsNotNone(self.editor._user_list_popup)
+
+        self.editor._dismiss_user_list_popup()
+        self.assertTrue(self.manager._completion_suppressed)
+        self.manager._on_lsp_completions(
+            1, self.editor.file_path.as_uri(), [{"label": "result"}]
+        )
+        self.assertIsNone(self.editor._user_list_popup)
+
+        # Continuare la stessa parola non riapre il popup scartato…
+        self.manager._on_char_added_for_lsp(ord("s"))
+        self.assertTrue(self.manager._completion_suppressed)
+        # …ma un delimitatore (spazio) avvia un nuovo token e lo riattiva.
+        self.manager._on_char_added_for_lsp(ord(" "))
+        self.assertFalse(self.manager._completion_suppressed)
+
+    def test_external_popup_close_cancels_completion(self):
+        self.editor.resize(600, 400)
+        self.editor.show()
+        self.app.processEvents()
+        self.editor.showUserList(30, ["result"])
+        self.app.processEvents()
+        popup = self.editor._user_list_popup
+        self.assertIsNotNone(popup)
+
+        # Simula la chiusura automatica di un Qt.Popup (click fuori/finestra
+        # disattivata): il gestore non deve riaprire con risposte in volo.
+        popup.close()
+        self.app.processEvents()
+
+        self.assertIsNone(self.editor._user_list_popup)
+        self.assertTrue(self.manager._completion_suppressed)
+
+    def test_dismissal_stays_suppressed_for_the_current_word(self):
+        self.editor.setText("abc")
+        self.editor.setCursorPosition(0, 3)
+        self.manager._on_user_list_dismissed()
+
+        # Continuare la parola (o cancellarne una parte) resta soppresso.
+        self.editor.setText("abcd")
+        self.editor.setCursorPosition(0, 4)
+        self.assertTrue(self.manager._suppresses_completion(ord("d")))
+        self.editor.setText("ab")
+        self.editor.setCursorPosition(0, 2)
+        self.assertTrue(self.manager._suppresses_completion(ord("b")))
+
+        # Lo spazio chiude il token e riattiva i suggerimenti.
+        self.editor.setText("ab ")
+        self.editor.setCursorPosition(0, 3)
+        self.assertFalse(self.manager._suppresses_completion(ord(" ")))
+        self.assertFalse(self.manager._completion_suppressed)
+
+        # Anche un token completamente diverso li riattiva.
+        self.manager._on_user_list_dismissed()
+        self.editor.setText("xyz")
+        self.editor.setCursorPosition(0, 3)
+        self.assertFalse(self.manager._suppresses_completion(ord("z")))
+
     def test_user_list_avoids_qscintilla_native_popup(self):
         # QScintilla's implementation can dereference a null QScreen on X11.
         # The EditorWidget override must never fall back to that implementation.

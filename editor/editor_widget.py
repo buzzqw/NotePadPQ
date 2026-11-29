@@ -33,7 +33,15 @@ from PyQt6.Qsci import (
     QsciScintilla,
 )
 from PyQt6.QtCore import QEvent, QPoint, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QDragEnterEvent, QDropEvent, QFont, QKeyEvent
+from PyQt6.QtGui import (
+    QColor,
+    QDragEnterEvent,
+    QDropEvent,
+    QFont,
+    QKeyEvent,
+    QKeySequence,
+    QShortcut,
+)
 from PyQt6.QtWidgets import QApplication, QListWidget, QMenu, QWidget
 
 from core.diagnostics import operation, profile_operation
@@ -510,6 +518,9 @@ _FAST_TYPING_MIN_BYTES = 512 * 1024
 # passa una notifica se anche uno solo coincide. Restano attive le altre (fold,
 # marker, indicatori), mentre savepoint e charadded non dipendono dalla maschera.
 _TEXT_EDIT_EVENT_BITS = 0x3DF3
+# Rete di sicurezza contro il popup di completamento che resta sullo schermo:
+# si rinnova a ogni aggiornamento della lista e chiude la lista dopo una pausa.
+_USER_LIST_POPUP_TIMEOUT_MS = 8000
 
 
 class LineEnding(Enum):
@@ -599,6 +610,9 @@ class EditorWidget(QsciScintilla):
     # QScintilla's showUserList() can dereference a null QScreen on Qt/X11.
     # Completion clients use this Qt-only signal instead of the native signal.
     user_list_activated = pyqtSignal(int, str)
+    # L'utente ha chiuso esplicitamente il completamento (Esc, frecce, click,
+    # timeout): le risposte asincrone ancora in volo non devono riaprirlo.
+    user_list_dismissed = pyqtSignal()
     paste_clipboard_image_requested = pyqtSignal()  # incolla immagine clipboard come LaTeX
     latex_image_drop_requested = pyqtSignal(object)  # file immagine trascinato su LaTeX
     markdown_image_drop_requested = pyqtSignal(object)  # file immagine trascinato su Markdown
@@ -690,6 +704,9 @@ class EditorWidget(QsciScintilla):
         self._hover_render_gen: int = 0
         self.textChanged.connect(self._on_spell_text_changed)
         self.textChanged.connect(self._on_document_changed)
+        # Undo/redo, paste, replace-all e altre modifiche programmatiche non
+        # emettono SCN_CHARADDED: la lista di completamento va chiusa anche qui.
+        self.textChanged.connect(self._on_text_changed_completion)
         self.verticalScrollBar().valueChanged.connect(
             lambda _value: self._spell_timer.start() if self._spell_checker else None
         )
@@ -709,6 +726,28 @@ class EditorWidget(QsciScintilla):
         # editor's hover popup state.
         self._user_list_popup: QListWidget | None = None
         self._user_list_id: int = 0
+        # Il completamento non deve restare aperto all'infinito: la lista si
+        # chiude da sola dopo una pausa, quando il cursore cambia riga, al
+        # click nell'editor, con Esc/frecce o quando la finestra perde focus.
+        self._user_list_timer = QTimer(self)
+        self._user_list_timer.setSingleShot(True)
+        self._user_list_timer.setInterval(_USER_LIST_POPUP_TIMEOUT_MS)
+        self._user_list_timer.timeout.connect(self._on_user_list_timeout)
+        self._user_list_anchor_line: int = -1
+        self._user_list_text_key: str = ""
+        app = QApplication.instance()
+        if app is not None:
+            app.focusChanged.connect(self._on_app_focus_changed)
+        # Ctrl+Spazio: completamento manuale anche con prefisso vuoto.
+        self._completion_shortcut = QShortcut(
+            QKeySequence("Ctrl+Space"), self
+        )
+        self._completion_shortcut.setContext(
+            Qt.ShortcutContext.WidgetShortcut
+        )
+        self._completion_shortcut.activated.connect(
+            self._trigger_manual_completion
+        )
 
         # Multi-cursore (Ctrl+D, Ctrl+Shift+D, Ctrl+Alt+↑/↓, …)
         from editor.multicursor import MultiCursorManager
@@ -1117,6 +1156,13 @@ class EditorWidget(QsciScintilla):
         dispatch Qt riduce l'overhead per ogni spostamento (frecce tenute
         premute, click ripetuti) e mantiene l'ordine di esecuzione invariato.
         """
+        # Se il cursore lascia la riga su cui è nata la lista di completamento
+        # (go-to-line, ricerca, click su un'altra riga, Invio…) la lista non è
+        # più pertinente e va chiusa subito.
+        if (self._user_list_popup is not None
+                and self._user_list_anchor_line >= 0
+                and line != self._user_list_anchor_line):
+            self._hide_user_list_popup()
         self._on_cursor_changed(line, col)
         self._apply_typewriter_scroll(line, col)
         self._on_cursor_env_rename(line, col)
@@ -2202,6 +2248,45 @@ class EditorWidget(QsciScintilla):
     def keyPressEvent(self, event) -> None:
         """Intercetta Insert per toggle overwrite e registra macro."""
         self._hide_hover_popup()
+        # Normalmente il popup di completamento ha il focus e gestisce da sé
+        # questi tasti. Se invece il focus è rimasto all'editor (alcuni
+        # window manager/Wayland non danno il focus a una finestra popup),
+        # replicare qui navigazione, conferma e chiusura evita che la lista
+        # resti visibile finché non si clicca altrove.
+        if self._user_list_popup is not None:
+            key = event.key()
+            if key == Qt.Key.Key_Escape:
+                # Non ritornare: in modalità Vim lo stesso Esc deve anche
+                # riportare da INSERT a NORMAL (e annullare eventuali tabstop).
+                self._dismiss_user_list_popup()
+            if key in (
+                Qt.Key.Key_Return,
+                Qt.Key.Key_Enter,
+                Qt.Key.Key_Tab,
+                Qt.Key.Key_Backtab,
+            ):
+                self._accept_user_list_current()
+                event.accept()
+                return
+            if key in (
+                Qt.Key.Key_Up,
+                Qt.Key.Key_Down,
+                Qt.Key.Key_PageUp,
+                Qt.Key.Key_PageDown,
+            ):
+                step = -1 if key in (Qt.Key.Key_Up, Qt.Key.Key_PageUp) else 1
+                if key in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
+                    step *= 5
+                self._navigate_user_list(step)
+                event.accept()
+                return
+            if key in (
+                Qt.Key.Key_Left,
+                Qt.Key.Key_Right,
+                Qt.Key.Key_Home,
+                Qt.Key.Key_End,
+            ):
+                self._dismiss_user_list_popup()
         if self._vim_mode.handle_key(event):
             return
 
@@ -2432,9 +2517,15 @@ class EditorWidget(QsciScintilla):
             popup.move(global_pos)
             popup.show()
             popup.setFocus(Qt.FocusReason.PopupFocusReason)
+            line, col = self.getCursorPosition()
+            self._user_list_anchor_line = line
+            self._user_list_text_key = self.text(line)[:col]
+            self._user_list_timer.start()
         except (RuntimeError, TypeError, ValueError):
             popup.deleteLater()
             self._user_list_popup = None
+            self._user_list_timer.stop()
+            self._user_list_text_key = ""
 
     def _activate_user_list_item(self, list_id: int, text: str) -> None:
         if self._user_list_popup is None:
@@ -2451,9 +2542,23 @@ class EditorWidget(QsciScintilla):
             return
         self._activate_user_list_item(self._user_list_id, item.text())
 
+    def _navigate_user_list(self, step: int) -> None:
+        """Sposta la selezione quando il popup è visibile ma senza focus."""
+        popup = self._user_list_popup
+        if popup is None or popup.count() == 0:
+            return
+        row = popup.currentRow()
+        if row < 0:
+            row = 0
+        popup.setCurrentRow(max(0, min(popup.count() - 1, row + step)))
+        self._user_list_timer.start()
+
     def _clear_user_list_popup(self, popup: QWidget) -> None:
         if self._user_list_popup is popup:
             self._user_list_popup = None
+            self._user_list_timer.stop()
+            self._user_list_anchor_line = -1
+            self._user_list_text_key = ""
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt API
         """Keep normal editor keys working while the completion list is open.
@@ -2467,7 +2572,11 @@ class EditorWidget(QsciScintilla):
         popup = self._user_list_popup
         if popup is not None and watched is popup:
             if event.type() in (QEvent.Type.Hide, QEvent.Type.Close):
-                self._clear_user_list_popup(popup)
+                # Chiusura non richiesta da noi (click fuori, cambio finestra):
+                # equivale a un dismiss e deve invalidare le risposte in volo.
+                if self._user_list_popup is popup:
+                    self._clear_user_list_popup(popup)
+                    self.user_list_dismissed.emit()
                 return False
             if event.type() == QEvent.Type.KeyPress:
                 if event.key() in (
@@ -2479,7 +2588,7 @@ class EditorWidget(QsciScintilla):
                     self._accept_user_list_current()
                     return True
                 if event.key() == Qt.Key.Key_Escape:
-                    self._hide_user_list_popup()
+                    self._dismiss_user_list_popup()
                     return True
                 navigation_keys = {
                     Qt.Key.Key_Up,
@@ -2500,10 +2609,58 @@ class EditorWidget(QsciScintilla):
                     )
                     QApplication.sendEvent(self, forwarded)
                     return True
+                # L'utente sta scorrendo la lista: rinnova il timeout.
+                self._user_list_timer.start()
 
         return super().eventFilter(watched, event)
 
+    def _dismiss_user_list_popup(self, suppress: bool = True) -> None:
+        """Chiude la lista su azione dell'utente (o timeout).
+
+        Emette un segnale distinto da ``_hide_user_list_popup`` perché il
+        gestore deve anche invalidare le risposte LSP ancora in volo: senza
+        questo il popup ricompariva poco dopo aver premuto Esc.
+        ``suppress=False`` per chiusure "neutre" (timeout, scroll, cambio di
+        focus): non sono un rifiuto del token, quindi non spengono i
+        suggerimenti finché si continua a scrivere la stessa parola.
+        """
+        was_open = self._user_list_popup is not None
+        self._hide_user_list_popup()
+        if was_open and suppress:
+            self.user_list_dismissed.emit()
+
+    def _on_user_list_timeout(self) -> None:
+        self._dismiss_user_list_popup(suppress=False)
+
+    def _trigger_manual_completion(self) -> None:
+        autocomplete = getattr(self, "_autocomplete", None)
+        trigger = getattr(autocomplete, "trigger_manual", None)
+        if callable(trigger):
+            trigger()
+
+    def _on_text_changed_completion(self) -> None:
+        """Chiude la lista quando il testo cambia fuori dalla digitazione.
+
+        Confronta il testo prima del cursore con quello registrato quando la
+        lista è stata mostrata: durante la digitazione coincidono (il gestore
+        la ricrea a ogni SCN_CHARADDED), mentre undo/redo, paste e replace non
+        emettono SCN_CHARADDED e lasciano la lista con un prefisso obsoleto.
+        """
+        popup = self._user_list_popup
+        if popup is None:
+            return
+        try:
+            line, col = self.getCursorPosition()
+            current = self.text(line)[:col]
+        except (RuntimeError, AttributeError):
+            current = ""
+        if current != self._user_list_text_key:
+            self._hide_user_list_popup()
+
     def _hide_user_list_popup(self) -> None:
+        self._user_list_timer.stop()
+        self._user_list_anchor_line = -1
+        self._user_list_text_key = ""
         popup = self._user_list_popup
         if popup is not None:
             self._user_list_popup = None
@@ -2512,8 +2669,9 @@ class EditorWidget(QsciScintilla):
             popup.deleteLater()
 
     def mousePressEvent(self, event) -> None:
-        """Un click nell'editor chiude sempre il popup di hover."""
+        """Un click nell'editor chiude sempre i popup di hover e completamento."""
         self._hide_hover_popup()
+        self._dismiss_user_list_popup()
         if (event.button() == Qt.MouseButton.LeftButton
                 and event.modifiers() & Qt.KeyboardModifier.ControlModifier):
             position = self.SendScintilla(
@@ -2539,13 +2697,34 @@ class EditorWidget(QsciScintilla):
         super().mousePressEvent(event)
 
     def focusOutEvent(self, event) -> None:
-        """Perdita del focus (cambio tab/finestra) chiude il popup di hover."""
+        """Perdita del focus: chiude il popup di hover.
+
+        Il popup di completamento è gestito da _on_app_focus_changed, che sa
+        distinguere il focus che passa alla lista stessa (da non chiudere).
+        """
         self._hide_hover_popup()
         super().focusOutEvent(event)
+
+    def _on_app_focus_changed(self, _old, now) -> None:
+        """Chiude il completamento quando il focus va fuori da editor e lista."""
+        popup = self._user_list_popup
+        if popup is None:
+            return
+        if now is popup or now is self:
+            return
+        try:
+            if now is not None and (
+                popup.isAncestorOf(now) or self.isAncestorOf(now)
+            ):
+                return
+        except (RuntimeError, TypeError):
+            pass
+        self._dismiss_user_list_popup(suppress=False)
 
     def wheelEvent(self, event) -> None:
         """Ctrl+Scroll → zoom."""
         self._hide_hover_popup()
+        self._dismiss_user_list_popup(suppress=False)
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             delta = event.angleDelta().y()
             if delta > 0:

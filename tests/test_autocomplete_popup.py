@@ -104,6 +104,26 @@ class AutocompletePopupTest(unittest.TestCase):
         self.assertEqual(self._last_show()[0], 30)
         self.assertTrue(self._last_show()[1])
 
+    def test_dismissed_word_blocks_contextual_popups_too(self):
+        text = r"\begin{fig"
+        self.editor.setText(text)
+        self.editor.setCursorPosition(0, len(text))
+        self.manager._on_user_list_dismissed()
+        self.events.clear()
+        # Simula il carattere successivo della stessa parola.
+        self.editor.SCN_CHARADDED.emit(ord("g"))
+        self.assertIsNone(self._last_show())
+
+    def test_manual_completion_works_with_empty_prefix(self):
+        self.editor.setText("")
+        self.editor.setCursorPosition(0, 0)
+        self.events.clear()
+        self.manager.trigger_manual()
+        last = self._last_show()
+        self.assertIsNotNone(last)
+        self.assertEqual(last[0], 30)
+        self.assertTrue(last[1])
+
     def test_exact_latex_command_is_offered_before_longer_variant(self):
         # Il documento contiene ``\vfill\null`` (token unico per il
         # completamento dalle parole del documento): digitando ``\vfill``

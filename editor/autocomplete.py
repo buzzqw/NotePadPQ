@@ -953,6 +953,13 @@ class AutoCompleteManager(QObject):
         self._lsp_items: dict[str, dict] = {}
         self._lsp_popup_open = False
         self._cwl_enabled = False
+        # True dopo una chiusura esplicita del popup: le risposte LSP in volo
+        # vengono scartate e i suggerimenti restano spenti finché si continua
+        # lo stesso token. Il testo al momento della chiusura serve a capire
+        # se l'utente sta ancora scrivendo la parola/comando scartato.
+        self._completion_suppressed = False
+        self._suppressed_line = -1
+        self._suppressed_before = ""
 
         # Cache label/bibtex/hypertarget precalcolate in background dal worker.
         # Usate dai popup '{' per evitare I/O sincrono su Dropbox.
@@ -1002,6 +1009,7 @@ class AutoCompleteManager(QObject):
         editor.user_list_activated.connect(self._on_lsp_user_list_selection)
         editor.user_list_activated.connect(self._on_custom_user_list_selection)
         editor.user_list_activated.connect(self._track_user_list_usage)
+        editor.user_list_dismissed.connect(self._on_user_list_dismissed)
         editor.destroyed.connect(self.shutdown)
 
         try:
@@ -1359,6 +1367,7 @@ class AutoCompleteManager(QObject):
 
     def trigger_manual(self) -> None:
         """Forza la visualizzazione del popup (Ctrl+Space)."""
+        self._clear_completion_suppression()
         self._enable_cwl_for_completion()
         self._request_lsp_completions(force=True)
         self._show_custom_completion(force=True)
@@ -1506,7 +1515,9 @@ class AutoCompleteManager(QObject):
             return
         line, col = self._editor.getCursorPosition()
         prefix = self._completion_prefix(line, col)
-        threshold = 1 if force else self._completion_threshold
+        # Ctrl+Spazio è esplicito: con il cursore su uno spazio/punteggiatura
+        # deve mostrare comunque i candidati (altrimenti non farebbe nulla).
+        threshold = 0 if force else self._completion_threshold
         if len(prefix) < threshold:
             self._cancel_custom_popup()
             return
@@ -1548,6 +1559,10 @@ class AutoCompleteManager(QObject):
         if not labels:
             self._cancel_custom_popup()
             return
+        if not prefix:
+            # Completamento manuale senza prefisso: mostra una rosa corta e
+            # ordinata invece di 80 voci arbitrarie.
+            labels = labels[:20]
         # L'opzione "esatta" ha senso solo per i comandi LaTeX: negli altri
         # linguaggi il completamento più utile è quello più lungo (es.
         # ``print()`` per ``print``) e non va scavalcato.
@@ -1573,11 +1588,79 @@ class AutoCompleteManager(QObject):
             self._custom_popup_open = False
 
     def _on_char_added_for_popup(self, char: int) -> None:
+        # Dopo un Esc/click il completamento resta spento finché si continua
+        # a digitare la stessa parola/comando: riapre solo su uno spazio,
+        # punteggiatura o un nuovo token (o con Ctrl+Spazio).
+        if self._suppresses_completion(char):
+            return
         # I contesti LaTeX (ambienti, label, citazioni, opzioni, pacchetti…)
         # hanno liste dedicate: il popup generico non deve chiuderle.
         if self._show_context_completion():
             return
         self._show_custom_completion()
+
+    def _clear_completion_suppression(self) -> None:
+        self._completion_suppressed = False
+        self._suppressed_line = -1
+        self._suppressed_before = ""
+
+    def _suppresses_completion(self, char: int) -> bool:
+        """True se il carattere appartiene al token che l'utente ha scartato.
+
+        Serve a non riaprire immediatamente il popup dopo Esc mentre si
+        continua a scrivere la stessa parola/comando. Un delimitatore (spazio,
+        ``{``, punteggiatura…) avvia un nuovo token, e scrivere un token
+        diverso (o spostarsi su un'altra riga) riattiva i suggerimenti.
+        """
+        if not self._completion_suppressed:
+            return False
+        try:
+            text = chr(int(char))
+        except (TypeError, ValueError):
+            text = ""
+        if text and not (text.isalnum() or text in "_\\"):
+            self._clear_completion_suppression()
+            return False
+        try:
+            line, col = self._editor.getCursorPosition()
+        except (RuntimeError, AttributeError):
+            self._clear_completion_suppression()
+            return False
+        if line != self._suppressed_line:
+            self._clear_completion_suppression()
+            return False
+        try:
+            before = text_before_cursor(self._editor, line, col)
+        except Exception:
+            before = ""
+        saved = self._suppressed_before
+        if before.startswith(saved) or saved.startswith(before):
+            return True
+        self._clear_completion_suppression()
+        return False
+
+    def _on_user_list_dismissed(self) -> None:
+        """L'utente ha chiuso il popup: annulla anche le richieste in volo."""
+        self._completion_suppressed = True
+        self._suppressed_line = -1
+        self._suppressed_before = ""
+        try:
+            line, col = self._editor.getCursorPosition()
+            self._suppressed_line = line
+            self._suppressed_before = text_before_cursor(
+                self._editor, line, col
+            )[-200:]
+        except Exception:
+            pass
+        try:
+            self._lsp_completion_timer.stop()
+        except RuntimeError:
+            pass
+        self._lsp_request_id = None
+        self._lsp_request_uri = ""
+        self._lsp_request_cursor = None
+        self._lsp_items.clear()
+        self._lsp_popup_open = False
 
     # ── Popup contestuali LaTeX ───────────────────────────────────────────────
 
@@ -1640,6 +1723,10 @@ class AutoCompleteManager(QObject):
 
     def _display_context_items(self, list_id: int, items: list[str]) -> bool:
         """Mostra la lista contestuale evitando doppi show nello stesso evento."""
+        if self._completion_suppressed:
+            # L'utente ha appena scartato il completamento di questo token:
+            # i popup contestuali LaTeX non devono scavalcare la soppressione.
+            return False
         shown = tuple(str(item) for item in items)
         if (getattr(self._editor, "_user_list_popup", None) is not None
                 and self._context_shown == (list_id, shown)):
@@ -1891,7 +1978,9 @@ class AutoCompleteManager(QObject):
         value = str(value or "").strip().casefold()
         return re.sub(r"\([^()]*\)$", "", value)
 
-    def _on_char_added_for_lsp(self, _char: int) -> None:
+    def _on_char_added_for_lsp(self, char: int) -> None:
+        if self._suppresses_completion(char):
+            return
         self._enable_cwl_for_completion()
         # I caratteri ',', '=' e '[' sono gestiti da _show_context_completion,
         # che rifiltra la lista contestuale senza chiuderla.
@@ -1938,6 +2027,8 @@ class AutoCompleteManager(QObject):
 
     def _request_lsp_completions(self, force: bool = False) -> None:
         if self._shutting_down or not (self._levels & AutoCompleteLevel.LSP):
+            return
+        if self._completion_suppressed and not force:
             return
         path = getattr(self._editor, "file_path", None)
         client = getattr(self._editor, "_lsp_client", None)
@@ -1994,6 +2085,8 @@ class AutoCompleteManager(QObject):
         return match.group(0) if match else ""
 
     def _on_lsp_completions(self, request_id: int, uri: str, items: list) -> None:
+        if self._completion_suppressed:
+            return
         if request_id != self._lsp_request_id or uri != self._lsp_request_uri:
             return
         if self._lsp_request_cursor != self._editor.getCursorPosition():
@@ -2487,6 +2580,8 @@ class AutoCompleteManager(QObject):
         lettera finché la parola resta un prefisso valido — vedi
         cancel_env_word_popup per la chiusura quando diverge.
         """
+        if self._completion_suppressed:
+            return
         try:
             from PyQt6.Qsci import QsciScintilla as _QSci
             self._editor.SendScintilla(_QSci.SCI_AUTOCCANCEL)
@@ -2512,7 +2607,8 @@ class AutoCompleteManager(QObject):
         raggiunge la soglia di completamento. Il popup ambienti era gia' pronto
         dopo ``\\beg``: lo riapriamo dalla cache, senza riesaminare il documento.
         """
-        if not self._env_popup_needs_brace or not self._env_cache:
+        if (self._completion_suppressed or not self._env_popup_needs_brace
+                or not self._env_cache):
             return
         try:
             line, col = self._editor.getCursorPosition()
@@ -2556,7 +2652,7 @@ class AutoCompleteManager(QObject):
 
     def refresh_env_popup(self, prefix: str) -> None:
         """Aggiorna il popup ambienti filtrando per prefix (chiamato su ogni keystroke)."""
-        if not self._env_cache:
+        if self._completion_suppressed or not self._env_cache:
             return
         key = ("env", "begin")
         if self._context_popup is not None and self._context_popup[0][0] == "env":

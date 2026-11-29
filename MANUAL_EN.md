@@ -1070,6 +1070,7 @@ NotePadPQ has comprehensive LaTeX support, but **advanced** features require opt
 - **Full LaTeX syntax highlighting**
 - **Code folding** for environments (`\begin{...}` / `\end{...}`)
 - **Contextual autocomplete**: typing `\cite{` → BibTeX keys; `\ref{` → labels; `\begin{` → environments; `\usepackage{` → packages; `[` → command/environment/package options. Inside option groups, `,` completes the next key and `=` completes values when available from CWL files.
+- The completion list closes with `Esc`, a click in the editor, moving the cursor to another line, or after 8 seconds of inactivity. After an explicit dismissal it stays off for the rest of the current word/command (pending LSP responses are discarded): it starts again on a space, a bracket or a new token, or immediately with `Ctrl+Space`.
 - **Package-specific autocomplete**: when the document uses `\usepackage{multicol}`, `\usepackage{tabularx}`, `\usepackage{longtable}`, `\usepackage{tabulary}`, etc., package-specific commands are automatically suggested (e.g. `\columnbreak`, `\endhead`, `\endfirsthead`, column templates `X`, `lX`, `LCR`...)
 - **Build panel**: configurable compilation profiles (pdflatex, xelatex, lualatex, latexmk, etc.)
 - **Clickable errors**: click an error in the build output to jump to the line in the source

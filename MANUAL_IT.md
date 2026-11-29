@@ -951,8 +951,24 @@ Divide l'area editor in due pannelli per lavorare su due file (o due punti dello
 | Sincronizza cursore tra pannelli | Menu Visualizza → Split View |
 | Sincronizza zoom tra pannelli | Menu Visualizza → Split View |
 | Rimuovi split | `Ctrl+Alt+1` |
+| Chiudi pannello corrente | `Ctrl+Alt+W` |
 
 **Sincronizza zoom tra pannelli** mantiene allineato il livello di zoom degli editor correnti. Quando viene attivata, copia subito lo zoom del pannello primario nel pannello secondario; l'impostazione viene ricordata tra gli avvii. I successivi cambi di zoom vengono propagati in entrambe le direzioni.
+
+### Editor tiling
+
+L'editor può essere diviso in un numero arbitrario di pannelli con il drag & drop.
+
+- Trascina un file dal **File Browser** nell'area editor:
+  - al **centro** di un pannello il file si apre in quel pannello;
+  - su un **bordo** (sinistra, destra, alto, basso) viene creato un nuovo pannello: un rettangolo scuro mostra in anteprima dove verrà posizionato.
+- Il split è ricorsivo: trascinando un altro file verso il fondo di un pannello già diviso, viene diviso soltanto quel pannello.
+- Puoi **trascinare una tab** da un pannello all'altro: l'editor viene spostato senza perdere cronologia undo, watcher del file o stato del lexer.
+- Se chiudi o sposti via l'ultimo tab di un pannello, **il pannello si chiude** e i suoi vicini restano aperti: non vengono creati tab vuoti. Solo l'ultimo pannello rimane con un tab vuoto.
+- Le scorciatoie `Ctrl+Alt+2`/`Ctrl+Alt+3` dividono il pannello attivo; `Ctrl+Alt+1` lo riunisce ai vicini (adottando i loro tab); `Ctrl+Alt+W` chiude il pannello attivo.
+- Il layout dei pannelli viene salvato nella sessione e ripristinato all'avvio.
+
+In Preferenze → Editor puoi disattivare il tiling o regolare l'ampiezza della zona di bordo che attiva lo split.
 
 ---
 

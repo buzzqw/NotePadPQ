@@ -170,6 +170,30 @@ class PreferencesDialog(QDialog):
         el.addRow(tr("pref.editor.edge_col_label"), self._edge_column)
         vl.addWidget(grp_edge)
 
+        # Editor tiling (split con drag & drop)
+        grp_tiling = QGroupBox(tr("pref.editor.tiling_group", default="Editor tiling"))
+        tl = QFormLayout(grp_tiling)
+        self._tiling_enabled = QCheckBox(
+            tr("pref.editor.tiling_enabled",
+               default="Dividi l'editor trascinando i file sui bordi")
+        )
+        self._tiling_enabled.setToolTip(
+            tr("tooltip.pref_tiling_enabled",
+               default="Trascina un file dal pannello file: al centro lo apri qui, "
+                       "su un bordo crei un nuovo pannello")
+        )
+        tl.addRow("", self._tiling_enabled)
+        self._tiling_edge_ratio = QSpinBox()
+        self._tiling_edge_ratio.setRange(10, 45)
+        self._tiling_edge_ratio.setSuffix(" %")
+        self._tiling_edge_ratio.setToolTip(
+            tr("tooltip.pref_tiling_edge_ratio",
+               default="Ampiezza della zona di bordo che attiva lo split")
+        )
+        tl.addRow(tr("pref.editor.tiling_edge", default="Zona di split:"),
+                  self._tiling_edge_ratio)
+        vl.addWidget(grp_tiling)
+
         # Scrittura (Markdown / testo)
         grp_writing = QGroupBox(tr("pref.editor.writing_group", default="Scrittura"))
         wl = QVBoxLayout(grp_writing)
@@ -717,6 +741,12 @@ class PreferencesDialog(QDialog):
         self._auto_indent.setChecked(s.get("editor/auto_indent", True))
         self._edge_column.setValue(s.get("editor/edge_column",   0))
         self._vim_mode_enabled.setChecked(s.get("editor/vim_mode_enabled", False))
+        self._tiling_enabled.setChecked(s.get("view/tiling_enabled", True))
+        try:
+            ratio = float(s.get("view/tiling_edge_ratio", 0.25))
+        except (TypeError, ValueError):
+            ratio = 0.25
+        self._tiling_edge_ratio.setValue(int(round(max(0.10, min(0.45, ratio)) * 100)))
 
         # Aspetto
         theme_name = s.get("theme/active", "Dark")
@@ -856,6 +886,8 @@ class PreferencesDialog(QDialog):
         s.set("editor/auto_indent",  self._auto_indent.isChecked())
         s.set("editor/edge_column", self._edge_column.value())
         s.set("editor/vim_mode_enabled", self._vim_mode_enabled.isChecked())
+        s.set("view/tiling_enabled", self._tiling_enabled.isChecked())
+        s.set("view/tiling_edge_ratio", self._tiling_edge_ratio.value() / 100.0)
 
         # Indentation changes are expected to take effect without reopening tabs.
         mw_editors = self.parent()

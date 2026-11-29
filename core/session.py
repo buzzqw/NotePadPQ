@@ -28,10 +28,33 @@ def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _valid_tiling_layout(node: object) -> bool:
+    """Valida l'albero di tile dell'editor (layout ricorsivo)."""
+    if not isinstance(node, dict):
+        return False
+    kind = node.get("type")
+    if kind == "leaf":
+        return "id" not in node or isinstance(node["id"], str)
+    if kind == "branch":
+        if node.get("orientation") not in ("horizontal", "vertical"):
+            return False
+        sizes = node.get("sizes", [])
+        if not isinstance(sizes, list) or any(not _is_int(s) for s in sizes):
+            return False
+        children = node.get("children", [])
+        return (isinstance(children, list) and len(children) == 2
+                and all(_valid_tiling_layout(child) for child in children))
+    return False
+
+
 def _valid_session(data: object) -> bool:
     if not isinstance(data, dict):
         return False
     if "current_index" in data and not _is_int(data["current_index"]):
+        return False
+    if "current_tile" in data and not isinstance(data["current_tile"], str):
+        return False
+    if "layout" in data and not _valid_tiling_layout(data["layout"]):
         return False
     for key in ("tabs", "spreadsheets", "unsaved_buffers"):
         if key in data and not isinstance(data[key], list):
@@ -42,6 +65,8 @@ def _valid_session(data: object) -> bool:
         if any(field in tab and not _is_int(tab[field]) for field in ("line", "col")):
             return False
         if "encoding" in tab and not isinstance(tab["encoding"], str):
+            return False
+        if "tile" in tab and not isinstance(tab["tile"], str):
             return False
     for entry in data.get("spreadsheets", []):
         if not (isinstance(entry, dict) and isinstance(entry.get("path"), str)):
@@ -128,6 +153,14 @@ class Session:
             "spreadsheets": [],
             "unsaved_buffers": [],
         }
+        # Layout dell'editor tiling (assente nelle sessioni vecchie: al
+        # ripristino si crea un solo tile, come nel comportamento storico).
+        if hasattr(tab_manager, "layout_state"):
+            try:
+                data["layout"] = tab_manager.layout_state()
+                data["current_tile"] = tab_manager.active_tile_id()
+            except Exception:
+                pass
 
         # Cartella per i buffer non salvati — indipendente dal backup folder
         buffers_dir = self._path.parent / "unsaved_buffers"
@@ -136,12 +169,17 @@ class Session:
         for editor in tab_manager.all_editors():
             if editor.file_path and editor.file_path.exists():
                 line, col = editor.get_cursor_position_1based()
-                data["tabs"].append({
+                entry = {
                     "path":    str(editor.file_path),
                     "line":    line,
                     "col":     col,
                     "encoding": editor.encoding,
-                })
+                }
+                if hasattr(tab_manager, "tile_id_for_editor"):
+                    tile_id = tab_manager.tile_id_for_editor(editor)
+                    if tile_id:
+                        entry["tile"] = tile_id
+                data["tabs"].append(entry)
             elif not editor.file_path:
                 # Buffer non salvato: salva il contenuto in un file temporaneo
                 content = editor.text()
@@ -206,6 +244,15 @@ class Session:
         tabs = data.get("tabs", [])
         opened = 0
 
+        # Ricostruisce prima l'eventuale layout tiling: i tab vengono poi
+        # aperti direttamente nel tile a cui appartenevano.
+        manager = main_window._tab_manager
+        if isinstance(data.get("layout"), dict) and hasattr(manager, "restore_layout"):
+            try:
+                manager.restore_layout(data["layout"])
+            except Exception as e:
+                print(f"[session] Layout tiling non ripristinato: {e}")
+
         try:
             from config.settings import Settings as _Settings
             _s = _Settings.instance()
@@ -239,18 +286,24 @@ class Session:
                     size = p.stat().st_size
                 except OSError:
                     continue
+                tile_id = tab.get("tile")
+                tile = (manager.tile_by_id(tile_id)
+                        if tile_id and hasattr(manager, "tile_by_id") else None)
                 if defer_enabled and size < threshold_bytes:
                     # Scheletro: crea il tab (con file_path e lexer) ma rimanda
                     # la lettura del contenuto alla prima attivazione. Con molte
                     # schede aperte questo evita di caricare tutto in RAM.
-                    editor = main_window._tab_manager.new_tab(path=p)
+                    kwargs = {"path": p}
+                    if tile is not None:
+                        kwargs["tile_id"] = tile.id
+                    editor = main_window._tab_manager.new_tab(**kwargs)
                     editor._deferred_load = True
                     editor._pending_cursor = (tab.get("line", 1), tab.get("col", 1))
                     main_window._tab_manager.set_tab_deferred(editor, True)
                     defer_any = True
                 else:
                     # File grandi: già asincrono/paginato, si carica come prima.
-                    main_window.open_files([p])
+                    main_window.open_files([p], target_tile=tile, force_new=True)
                     restore_cursor_after_load(
                         main_window, p, tab.get("line", 1), tab.get("col", 1),
                     )
@@ -314,10 +367,16 @@ class Session:
                 except Exception as e:
                     print(f"[session] Buffer non salvato non ripristinato ({buf_file}): {e}")
 
-        # Ripristina tab attivo
+        # Ripristina tile e tab attivi
+        active_id = data.get("current_tile")
+        if active_id and hasattr(manager, "set_active_tile_id"):
+            manager.set_active_tile_id(active_id)
         idx = data.get("current_index", 0)
         if 0 <= idx < main_window._tab_manager.count():
-            main_window._tab_manager.set_current_index(idx)
+            if manager._active is not None and idx < manager._active.tab_manager.count():
+                manager._active.tab_manager.setCurrentIndex(idx)
+            else:
+                main_window._tab_manager.set_current_index(idx)
 
         # Prefetch in idle dei tab differiti rimasti (uno per volta, con pausa
         # quando l'utente interagisce e budget RAM). Vedi MainWindow._prefetch_tick.

@@ -1,34 +1,38 @@
 """
-ui/split_view.py — Split View orizzontale/verticale stile Notepad++
+ui/split_view.py — Editor "tiling" con albero binario di pannelli
 NotePadPQ
 
-Wrap del TabManager primario in un QSplitter che può ospitare un secondo
-TabManager affiancato (side-by-side) o sovrapposto (top-bottom).
+Il widget centrale di MainWindow espone sempre la stessa API di TabManager,
+ma internamente ospita un albero binario di tile:
 
-Uso da MainWindow:
-    self._split_view = SplitViewManager(self)
-    self.setCentralWidget(self._split_view)
-    # _split_view espone la stessa API di TabManager verso MainWindow
+    _TileBranch (QSplitter)
+    ├── _Tile  → TabManager
+    └── _TileBranch
+        ├── _Tile → TabManager
+        └── _Tile → TabManager
 
-Costanti split:
-    SplitViewManager.SPLIT_SIDE_BY_SIDE  (L/R, default)
-    SplitViewManager.SPLIT_TOP_BOTTOM    (T/B)
+Ogni drop su un bordo di un tile sostituisce quella foglia con un branch,
+quindi è possibile costruire layout arbitrari con il solo drag & drop.
+Le scorciatoie storiche dello split a 2 pannelli continuano a funzionare.
 
 Funzionalità:
-    split(orientation, clone_current)   → attiva split
-    unsplit()                           → rimuove pannello secondario
-    rotate_split()                      → alterna L/R ↔ T/B
-    move_to_other_panel()               → sposta tab corrente nell'altro pannello
-    set_sync_cursor(bool)               → sincronizza cursore tra i pannelli
-    is_split()                          → True se in modalità split
+    split(orientation, clone_current)   → splitta il tile attivo
+    unsplit()                           → riunisce il tile attivo al fratello
+    rotate_split()                      → ruota il branch del tile attivo
+    move_to_other_panel()               → sposta la tab nel tile vicino
+    set_sync_cursor(bool) / set_sync_zoom(bool)
+    layout_state() / restore_layout()   → persistenza del layout
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+from uuid import uuid4
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QPainter, QPen
 from PyQt6.QtWidgets import (
+    QApplication,
     QHBoxLayout,
     QLabel,
     QSplitter,
@@ -39,10 +43,29 @@ from PyQt6.QtWidgets import (
 
 from i18n.i18n import tr
 
+# ─── Costanti ─────────────────────────────────────────────────────────────────
+
+SPLIT_SIDE_BY_SIDE = Qt.Orientation.Horizontal
+SPLIT_TOP_BOTTOM = Qt.Orientation.Vertical
+
+ZONE_CENTER = "center"
+ZONE_LEFT = "left"
+ZONE_RIGHT = "right"
+ZONE_TOP = "top"
+ZONE_BOTTOM = "bottom"
+
+_ZONE_ORIENTATION = {
+    ZONE_LEFT: SPLIT_SIDE_BY_SIDE,
+    ZONE_RIGHT: SPLIT_SIDE_BY_SIDE,
+    ZONE_TOP: SPLIT_TOP_BOTTOM,
+    ZONE_BOTTOM: SPLIT_TOP_BOTTOM,
+}
+
 # ─── _PanelCorner ─────────────────────────────────────────────────────────────
 
+
 class _PanelCorner(QWidget):
-    """Corner widget del pannello secondario: etichetta + chiudi (stessa riga dei tab)."""
+    """Etichetta + chiudi, sulla stessa riga dei tab del tile."""
 
     close_requested = pyqtSignal()
 
@@ -53,14 +76,14 @@ class _PanelCorner(QWidget):
         layout.setContentsMargins(4, 0, 2, 0)
         layout.setSpacing(4)
 
-        lbl = QLabel(label)
-        lbl.setStyleSheet("font-size: 11px; color: #888;")
-        layout.addWidget(lbl)
+        self._label = QLabel(label)
+        self._label.setStyleSheet("font-size: 11px; color: #888;")
+        layout.addWidget(self._label)
 
         btn = QToolButton()
         btn.setText("✕")
         btn.setFixedSize(18, 18)
-        btn.setToolTip(tr("tooltip.split_close"))
+        btn.setToolTip(tr("tooltip.split_close", default="Chiudi pannello"))
         btn.setStyleSheet(
             "QToolButton{border:none;color:#888;font-size:11px;}"
             "QToolButton:hover{color:#fff;background:#c0392b;border-radius:2px;}"
@@ -68,61 +91,174 @@ class _PanelCorner(QWidget):
         btn.clicked.connect(self.close_requested)
         layout.addWidget(btn)
 
+    def set_label(self, text: str) -> None:
+        self._label.setText(text)
 
-# ─── _SplitPanel ──────────────────────────────────────────────────────────────
 
-class _SplitPanel(QWidget):
-    """Un pannello dello split: corner widget opzionale nel TabManager + TabManager."""
+# ─── Overlay di preview ───────────────────────────────────────────────────────
 
-    def __init__(self, tab_manager, label: str, show_header: bool = False, parent=None):
+
+class _TileDropOverlay(QWidget):
+    """Rettangolo scuro che mostra dove verrà creato il nuovo tile.
+
+    È una finestra frameless sempre in primo piano perché un QWidget figlio
+    verrebbe coperto dal viewport di QScintilla. WA_TransparentForMouseEvents
+    lascia passare drag e click al pannello sottostante.
+    """
+
+    def __init__(self, tile: _Tile):
+        flags = (Qt.WindowType.Tool
+                 | Qt.WindowType.FramelessWindowHint
+                 | Qt.WindowType.WindowStaysOnTopHint
+                 | Qt.WindowType.WindowTransparentForInput)
+        if hasattr(Qt.WindowType, "WindowDoesNotAcceptFocus"):
+            flags |= Qt.WindowType.WindowDoesNotAcceptFocus
+        super().__init__(None, flags)
+        self.tile = tile
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.hide()
+
+    def paintEvent(self, event) -> None:
+        # Con WA_TranslucentBackground il foglio di stile non dipinge il fondo:
+        # va disegnato esplicitamente con un pennello semi-trasparente.
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(0, 0, 0, 58))
+        painter.setPen(QPen(QColor(110, 165, 255, 190), 2))
+        painter.drawRect(self.rect().adjusted(1, 1, -1, -1))
+
+
+# ─── _Tile (foglia) ───────────────────────────────────────────────────────────
+
+
+class _Tile(QWidget):
+    """Una foglia dell'albero: un TabManager più l'overlay di drop."""
+
+    def __init__(self, manager, label: str, parent=None):
         super().__init__(parent)
-        self.tab_manager = tab_manager
+
+        from ui.tab_manager import TabManager
+
+        self.manager = manager
+        self.id = uuid4().hex
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        layout.addWidget(tab_manager, 1)
+        self.tab_manager = TabManager(manager)
+        layout.addWidget(self.tab_manager, 1)
 
-        # Il corner widget viene aggiunto al QTabWidget per stare sulla stessa riga dei tab
-        self._corner: _PanelCorner | None = None
-        if show_header:
-            self._corner = _PanelCorner(label)
-            tab_manager.setCornerWidget(self._corner, Qt.Corner.TopRightCorner)
+        self._corner = _PanelCorner(label)
+        self.tab_manager.setCornerWidget(self._corner, Qt.Corner.TopRightCorner)
+        self._corner.close_requested.connect(lambda: manager.close_tile(self))
 
-    def set_header_visible(self, visible: bool) -> None:
-        if self._corner is not None:
-            self._corner.setVisible(visible)
+        self._overlay = _TileDropOverlay(self)
+        self.setMinimumSize(180, 100)
 
-    def header(self) -> _PanelCorner | None:
+    def header(self) -> _PanelCorner:
         return self._corner
+
+    def show_drop_zone(self, zone: str) -> None:
+        # Una sola anteprima alla volta: se il drag passa da un pannello
+        # all'altro, quella vecchia deve sparire anche senza DragLeave.
+        for other in self.manager._leaves():
+            if other is not self:
+                other.hide_drop_zone()
+        rect = self.rect()
+        half_w = rect.width() // 2
+        half_h = rect.height() // 2
+        origin = self.mapToGlobal(QPoint(0, 0))
+        if zone == ZONE_LEFT:
+            local = QRect(0, 0, half_w, rect.height())
+        elif zone == ZONE_RIGHT:
+            local = QRect(half_w, 0, rect.width() - half_w, rect.height())
+        elif zone == ZONE_TOP:
+            local = QRect(0, 0, rect.width(), half_h)
+        elif zone == ZONE_BOTTOM:
+            local = QRect(0, half_h, rect.width(), rect.height() - half_h)
+        else:
+            self._overlay.hide()
+            return
+        self._overlay.setGeometry(local.translated(origin))
+        self._overlay.show()
+
+    def hide_drop_zone(self) -> None:
+        self._overlay.hide()
+
+
+# ─── _TileBranch (nodo interno) ───────────────────────────────────────────────
+
+
+class _TileBranch(QSplitter):
+    """Nodo interno: due figli (tile o branch) divisi da un QSplitter."""
+
+    def __init__(self, manager, orientation, first=None, second=None,
+                 sizes=None, parent=None):
+        super().__init__(orientation, parent or manager)
+        self.setChildrenCollapsible(False)
+        self.setHandleWidth(5)
+        if first is not None:
+            self.addWidget(first)
+        if second is not None:
+            self.addWidget(second)
+        if sizes and len(sizes) == 2:
+            self.setSizes([int(sizes[0]), int(sizes[1])])
+
+
+# ─── Filtro eventi drag ───────────────────────────────────────────────────────
+
+
+class _DropEventFilter(QObject):
+    """Intercetta il drag & drop sopra i tile prima che lo veda l'editor."""
+
+    _EVENT_TYPES = {
+        QEvent.Type.DragEnter,
+        QEvent.Type.DragMove,
+        QEvent.Type.DragLeave,
+        QEvent.Type.Drop,
+    }
+
+    def __init__(self, manager):
+        super().__init__(manager)
+        self._manager = manager
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if event.type() not in self._EVENT_TYPES:
+            return False
+        # Ogni drop, anche fuori dai tile, deve rimuovere le anteprime: senza
+        # questa rete di sicurezza l'overlay resterebbe bloccata sullo schermo.
+        if event.type() == QEvent.Type.Drop:
+            self._manager._hide_all_drop_zones()
+        if isinstance(obj, _TileDropOverlay):
+            tile = obj.tile
+        else:
+            tile = self._manager._tile_for_widget(obj)
+        if tile is None:
+            return False
+        return self._manager._tile_drop_event(tile, obj, event)
 
 
 # ─── SplitViewManager ─────────────────────────────────────────────────────────
 
+
 class SplitViewManager(QWidget):
     """
-    Widget centrale di MainWindow. Gestisce uno o due pannelli TabManager
-    in un QSplitter configurabile come verticale (side-by-side) o
-    orizzontale (top-bottom), esattamente come Notepad++.
-
-    Espone la stessa API pubblica di TabManager in modo che MainWindow
-    non debba distinguere tra modalità split e non-split.
+    Widget centrale di MainWindow. Gestisce un albero di pannelli TabManager
+    mantenendo la stessa API pubblica di TabManager verso MainWindow.
     """
 
-    # Segnali identici a TabManager (MainWindow si connette qui)
-    current_editor_changed = pyqtSignal(object)   # EditorWidget | None
-    tab_modified_changed   = pyqtSignal(object, bool)
-    tab_closed             = pyqtSignal(object)
+    current_editor_changed = pyqtSignal(object)
+    tab_modified_changed = pyqtSignal(object, bool)
+    tab_closed = pyqtSignal(object)
 
-    # Costanti orientamento
-    SPLIT_SIDE_BY_SIDE = Qt.Orientation.Horizontal
-    SPLIT_TOP_BOTTOM   = Qt.Orientation.Vertical
+    SPLIT_SIDE_BY_SIDE = SPLIT_SIDE_BY_SIDE
+    SPLIT_TOP_BOTTOM = SPLIT_TOP_BOTTOM
 
     def __init__(self, parent=None):
         super().__init__(parent)
-
-        from ui.tab_manager import TabManager
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -133,295 +269,644 @@ class SplitViewManager(QWidget):
         self._splitter.setHandleWidth(5)
         layout.addWidget(self._splitter)
 
-        # Pannello primario (sempre presente)
-        self._primary = _SplitPanel(TabManager(self), tr("split_view.panel1"), show_header=False)
-        self._splitter.addWidget(self._primary)
+        self._root: _Tile | _TileBranch | None = None
+        self._active: _Tile | None = None
+        self._tab_drags: dict[str, tuple[_Tile, QWidget]] = {}
 
-        self._secondary: _SplitPanel | None = None
-        self._active: _SplitPanel = self._primary
-        self._sync_cursor: bool = False
-        self._sync_zoom: bool = False
-        self._sync_zoom_guard: bool = False
+        self._sync_cursor = False
+        self._sync_zoom = False
+        self._sync_zoom_guard = False
+        self._sync_scroll_guard = False
+        self._sync_rebuild_guard = False
+        self._sync_connections: dict = {}
+        self._sync_zoom_connections: dict = {}
 
-        self._connect_panel(self._primary)
+        root = self._new_tile()
+        self._splitter.addWidget(root)
+        self._root = root
+        self._active = root
+        self._refresh_aliases()
 
-    # ── Proxy API → compatibile con MainWindow che usava TabManager ───────────
+        self._drop_filter = _DropEventFilter(self)
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self._drop_filter)
+
+    # ── Albero ────────────────────────────────────────────────────────────────
+
+    def _new_tile(self, tile_id: str | None = None) -> _Tile:
+        tile = _Tile(self, tr("split_view.panel", default="Pannello"))
+        if tile_id:
+            tile.id = tile_id
+        tile.tab_manager._keep_empty_tab = False
+        tile.tab_manager.last_tab_closed.connect(
+            lambda p=tile: self._on_last_tab_closed(p)
+        )
+        self._connect_panel(tile)
+        return tile
+
+    def _on_last_tab_closed(self, tile: _Tile) -> None:
+        """Chiude il tile quando l'ultimo tab viene chiuso dall'utente."""
+        self._remove_empty_tile(tile)
+
+    def _remove_empty_tile(self, tile: _Tile) -> None:
+        """Rimuove un tile rimasto senza tab, senza lasciare tab vuoti."""
+        if tile not in self._leaves() or tile.tab_manager.count() != 0:
+            return
+        others = [leaf for leaf in self._leaves() if leaf is not tile]
+        if others:
+            # Conserva un pannello vicino: il tile vuoto viene assorbito.
+            self.merge_tile(others[0])
+        else:
+            # Deve restare almeno un editor: un solo tab vuoto nel tile unico.
+            tile.tab_manager.new_tab()
+
+    def _leaves(self, node=None) -> list[_Tile]:
+        node = self._root if node is None else node
+        if isinstance(node, _Tile):
+            return [node]
+        result: list[_Tile] = []
+        if node is not None:
+            for i in range(node.count()):
+                result.extend(self._leaves(node.widget(i)))
+        return result
+
+    def _find_parent(self, node, current=None):
+        """Restituisce (branch_padre, indice) oppure (None, -1) per la radice."""
+        current = self._root if current is None else current
+        if not isinstance(current, _TileBranch):
+            return None, -1
+        for i in range(current.count()):
+            child = current.widget(i)
+            if child is node:
+                return current, i
+            found = self._find_parent(node, child)
+            if found[0] is not None:
+                return found
+        return None, -1
+
+    def _siblings(self, tile: _Tile) -> list[_Tile]:
+        parent, idx = self._find_parent(tile)
+        if parent is None:
+            return []
+        return [parent.widget(i) for i in range(parent.count())
+                if i != idx and isinstance(parent.widget(i), _Tile)]
+
+    def _tile_for_widget(self, obj) -> _Tile | None:
+        while obj is not None:
+            if isinstance(obj, _Tile):
+                return obj
+            obj = obj.parent()
+        return None
+
+    def _editor_for_widget(self, obj):
+        from editor.editor_widget import EditorWidget
+        while obj is not None:
+            if isinstance(obj, EditorWidget):
+                return obj
+            obj = obj.parent()
+        return None
+
+    def tile_for_tab_manager(self, tm) -> _Tile | None:
+        for tile in self._leaves():
+            if tile.tab_manager is tm:
+                return tile
+        return None
+
+    def tile_for_editor(self, editor) -> _Tile | None:
+        for tile in self._leaves():
+            if editor in tile.tab_manager._containers:
+                return tile
+        return None
+
+    def tile_id_for_editor(self, editor) -> str | None:
+        tile = self.tile_for_editor(editor)
+        return tile.id if tile is not None else None
+
+    def tile_by_id(self, tile_id: str) -> _Tile | None:
+        for tile in self._leaves():
+            if tile.id == tile_id:
+                return tile
+        return None
+
+    def _refresh_aliases(self) -> None:
+        leaves = self._leaves()
+        if not leaves:
+            return
+        self._primary = leaves[0]
+        self._secondary = leaves[1] if len(leaves) > 1 else None
+        if self._active not in leaves:
+            self._active = leaves[0]
+        for i, tile in enumerate(leaves):
+            tile.header().set_label(
+                tr("split_view.panel" + str(i + 1),
+                   default=f"Pannello {i + 1}")
+            )
+            tile.header().setVisible(len(leaves) > 1)
+
+    def _replace_root(self, node) -> None:
+        old = self._root
+        if old is not None:
+            while self._splitter.count():
+                self._splitter.widget(0).setParent(None)
+            old.setParent(None)
+            old.deleteLater()
+        self._root = node
+        self._splitter.addWidget(node)
+        leaves = self._leaves()
+        self._active = leaves[0] if leaves else None
+        self._refresh_aliases()
+
+    # ── Proxy API (compatibile con MainWindow) ────────────────────────────────
 
     def current_editor(self):
-        return self._active.tab_manager.current_editor()
+        return self._active.tab_manager.current_editor() if self._active else None
 
     def active_tab_manager(self):
-        """TabManager del pannello attualmente attivo (usato dal popup Ctrl+Tab)."""
-        return self._active.tab_manager
+        return self._active.tab_manager if self._active else None
 
     def notify_editor_focus(self, editor) -> None:
-        """
-        Aggiorna il pannello attivo quando un editor riceve il focus, anche
-        senza cambiare tab (es. click diretto nell'editor del pannello
-        secondario in split view). Senza questo, azioni come "chiudi tab
-        corrente", "sposta nell'altro pannello" o il popup Ctrl+Tab restano
-        agganciate all'ultimo pannello che ha cambiato tab, non a quello
-        realmente a fuoco. Chiamata da MainWindow.eventFilter su FocusIn.
-        """
-        if self._secondary is None:
-            return  # vista singola: non c'è ambiguità da risolvere
-        for panel in self._panels():
-            if editor in panel.tab_manager.all_editors():
-                self._active = panel
-                return
+        tile = self.tile_for_editor(editor)
+        if tile is not None:
+            self._active = tile
 
     def new_tab(self, **kwargs):
-        return self._active.tab_manager.new_tab(**kwargs)
+        tile = self._active
+        tile_id = kwargs.pop("tile_id", None)
+        if tile_id is not None:
+            for candidate in self._leaves():
+                if candidate.id == tile_id:
+                    tile = candidate
+                    break
+        return tile.tab_manager.new_tab(**kwargs)
 
     def open_files(self, paths: list) -> None:
-        """Apre i file nel pannello attivo (chiamato da MainWindow.open_files)."""
-        # Non usato direttamente — MainWindow chiama open_files che usa self._tab_manager
+        """Compatibilità: MainWindow.open_files gestisce il vero caricamento."""
         pass
 
     def all_editors(self) -> list:
-        eds = list(self._primary.tab_manager.all_editors())
-        if self._secondary:
-            eds += list(self._secondary.tab_manager.all_editors())
-        return eds
+        result = []
+        for tile in self._leaves():
+            result.extend(tile.tab_manager.all_editors())
+        return result
 
     def all_custom_tabs(self) -> list:
-        """Restituisce [(widget, path), ...] da tutti i pannelli."""
         result = []
-        for panel in self._panels():
-            result.extend(panel.tab_manager.all_custom_tabs())
+        for tile in self._leaves():
+            result.extend(tile.tab_manager.all_custom_tabs())
         return result
 
     def set_tab_deferred(self, editor, deferred: bool) -> None:
-        """Delega al TabManager che possiede l'editor.
-
-        Vedi TabManager.set_tab_deferred (indicatore visivo dei tab di
-        sessione non ancora caricati).
-        """
-        for panel in self._panels():
-            tm = panel.tab_manager
-            if tm.index_of_editor(editor) >= 0:
-                tm.set_tab_deferred(editor, deferred)
-                return
+        tile = self.tile_for_editor(editor)
+        if tile is not None:
+            tile.tab_manager.set_tab_deferred(editor, deferred)
 
     def find_tab_by_path(self, path: Path) -> int | None:
-        idx = self._primary.tab_manager.find_tab_by_path(path)
-        if idx is not None:
-            return idx
-        if self._secondary:
-            return self._secondary.tab_manager.find_tab_by_path(path)
+        found = self.find_tab(path)
+        return found[1] if found else None
+
+    def find_tab(self, path: Path):
+        """Restituisce (tile, indice) del tab che mostra path, o None."""
+        resolved = Path(path).resolve()
+        for tile in self._leaves():
+            idx = tile.tab_manager.find_tab_by_path(resolved)
+            if idx is not None:
+                return tile, idx
         return None
 
     def set_current_index(self, idx: int) -> None:
-        self._active.tab_manager.set_current_index(idx)
+        if self._active:
+            self._active.tab_manager.set_current_index(idx)
 
     def set_current_editor(self, editor) -> None:
-        for panel in self._panels():
-            if editor in panel.tab_manager.all_editors():
-                self._active = panel
-                panel.tab_manager.set_current_editor(editor)
-                return
+        tile = self.tile_for_editor(editor)
+        if tile is not None:
+            self._active = tile
+            tile.tab_manager.set_current_editor(editor)
+
+    def set_active_tile(self, tile: _Tile) -> None:
+        if tile in self._leaves():
+            self._active = tile
+            ed = tile.tab_manager.current_editor()
+            if ed is not None:
+                self.current_editor_changed.emit(ed)
 
     def close_current_tab(self) -> None:
-        self._active.tab_manager.close_current_tab()
+        if self._active:
+            self._active.tab_manager.close_current_tab()
 
     def close_other_tabs(self) -> None:
-        self._active.tab_manager.close_other_tabs()
+        if self._active:
+            self._active.tab_manager.close_other_tabs()
 
     def close_all_tabs(self) -> bool:
-        ok = self._primary.tab_manager.close_all_tabs()
-        if self._secondary:
-            ok = self._secondary.tab_manager.close_all_tabs() and ok
-        return ok
+        # Chiudere l'ultimo tab di un tile lo rimuove dall'albero: iterare su
+        # una copia diventerebbe pericoloso, quindi si rileggono le foglie a
+        # ogni passo.
+        while True:
+            leaves = self._leaves()
+            if len(leaves) == 1:
+                return leaves[0].tab_manager.close_all_tabs()
+            target = next((t for t in leaves if t.tab_manager.count() > 0), None)
+            if target is None:
+                return True
+            if not target.tab_manager.close_all_tabs():
+                return False
 
     def tab_manager_for(self, editor):
-        """Restituisce il TabManager che contiene editor, o None."""
-        for panel in self._panels():
-            if editor in panel.tab_manager._containers:
-                return panel.tab_manager
-        return None
+        tile = self.tile_for_editor(editor)
+        return tile.tab_manager if tile else None
 
     def currentIndex(self) -> int:
-        return self._active.tab_manager.currentIndex()
+        return self._active.tab_manager.currentIndex() if self._active else -1
 
     def count(self) -> int:
-        n = self._primary.tab_manager.count()
-        if self._secondary:
-            n += self._secondary.tab_manager.count()
-        return n
+        return sum(tile.tab_manager.count() for tile in self._leaves())
 
     def indexOf(self, widget) -> int:
-        """Cerca il widget tra tutti i pannelli; restituisce -1 se non trovato."""
-        for panel in self._panels():
-            idx = panel.tab_manager.indexOf(widget)
+        for tile in self._leaves():
+            idx = tile.tab_manager.indexOf(widget)
             if idx >= 0:
                 return idx
         return -1
 
     def set_tab_text_for_widget(self, widget, text: str) -> None:
-        """Imposta il testo del tab che contiene widget, cercando in tutti i pannelli."""
-        for panel in self._panels():
-            idx = panel.tab_manager.indexOf(widget)
+        for tile in self._leaves():
+            idx = tile.tab_manager.indexOf(widget)
             if idx >= 0:
-                panel.tab_manager.setTabText(idx, text)
+                tile.tab_manager.setTabText(idx, text)
                 return
 
     def setTabText(self, index: int, text: str) -> None:
-        """Proxy difensivo: delega al pannello attivo (compatibilità con vecchio codice)."""
-        try:
-            self._active.tab_manager.setTabText(index, text)
-        except Exception:
-            pass
+        if self._active:
+            try:
+                self._active.tab_manager.setTabText(index, text)
+            except Exception:
+                pass
 
     def add_spreadsheet_tab(self, widget, title: str, path=None) -> int:
-        """Aggiunge un tab spreadsheet nel pannello attivo."""
         return self._active.tab_manager.add_spreadsheet_tab(widget, title, path)
 
     def current_custom_path(self):
-        """Path del tab custom attivo, o None."""
-        return self._active.tab_manager.current_custom_path()
+        return self._active.tab_manager.current_custom_path() if self._active else None
 
     def current_custom_widget(self):
-        """Widget custom del tab attivo (es. SpreadsheetWidget), o None se è un editor."""
-        tm = self._active.tab_manager
-        w = tm.currentWidget()
-        if w is not None and w in tm._custom_tabs:
-            return w
-        return None
+        return self._active.tab_manager.current_custom_widget() if self._active else None
 
-    # ── Split / Unsplit ───────────────────────────────────────────────────────
+    # ── Split / merge ────────────────────────────────────────────────────────
 
-    def split(self, orientation: Qt.Orientation = SPLIT_SIDE_BY_SIDE,
-              clone_current: bool = True) -> None:
-        """
-        Attiva la split view. Se già attiva cambia solo l'orientamento.
+    def _balance(self, branch: _TileBranch, orientation) -> None:
+        total = (branch.width() if orientation == SPLIT_SIDE_BY_SIDE
+                 else branch.height())
+        if total > 360:
+            half = total // 2
+            branch.setSizes([half, total - half])
 
-        orientation : SPLIT_SIDE_BY_SIDE (L/R) o SPLIT_TOP_BOTTOM (T/B)
-        clone_current: se True clona il file corrente nel secondo pannello
-        """
-        from ui.tab_manager import TabManager
+    def split_tile(self, tile: _Tile | None, orientation, *, paths=None,
+                   clone: bool = False) -> _Tile:
+        """Splitta tile, creando un nuovo pannello; apre eventuali path nel nuovo."""
+        tile = tile or self._active
+        parent, idx = self._find_parent(tile)
+        new_tile = self._new_tile()
 
-        self._splitter.setOrientation(orientation)
+        if parent is None:
+            while self._splitter.count():
+                self._splitter.widget(0).setParent(None)
+        branch = _TileBranch(self, orientation, tile, new_tile)
+        if parent is None:
+            self._splitter.addWidget(branch)
+            self._root = branch
+        else:
+            parent.insertWidget(idx, branch)
 
-        if self._secondary is None:
-            secondary_tm = TabManager(self)
-            self._secondary = _SplitPanel(secondary_tm, tr("split_view.panel2"), show_header=True)
-            self._secondary.header().close_requested.connect(self.unsplit)
-            self._splitter.addWidget(self._secondary)
-            self._connect_panel(self._secondary)
+        QTimer.singleShot(0, lambda b=branch, o=orientation: self._balance(b, o))
 
-            # Clona il tab corrente o apri tab vuoto
-            editor = self._primary.tab_manager.current_editor()
-            if clone_current and editor:
-                new_ed = secondary_tm.new_tab(path=editor.file_path)
-                new_ed.load_content(
-                    editor.get_content(),
-                    editor.encoding,
-                    editor.line_ending,
-                )
+        if paths:
+            win = self.window()
+            if hasattr(win, "open_files"):
+                win.open_files([Path(p) for p in paths],
+                               target_tile=new_tile, force_new=True)
+        elif clone:
+            editor = tile.tab_manager.current_editor()
+            if editor is not None:
+                new_ed = new_tile.tab_manager.new_tab(path=editor.file_path)
+                new_ed.load_content(editor.get_content(), editor.encoding,
+                                    editor.line_ending)
                 line, col = editor.getCursorPosition()
                 new_ed.setCursorPosition(line, col)
                 new_ed.ensureLineVisible(line)
             else:
-                secondary_tm.new_tab()
+                new_tile.tab_manager.new_tab()
 
-            if self._sync_zoom:
-                self.set_sync_zoom(True)
+        self._active = new_tile
+        self._refresh_aliases()
+        if self._sync_zoom:
+            self.set_sync_zoom(True)
+        return new_tile
 
-        # Distribuzione equa
-        total = (self._splitter.width()
-                 if orientation == Qt.Orientation.Horizontal
-                 else self._splitter.height())
-        half = max(200, total // 2)
-        self._splitter.setSizes([half, half])
-        self._secondary.show()
+    def split(self, orientation: Qt.Orientation = SPLIT_SIDE_BY_SIDE,
+              clone_current: bool = True) -> None:
+        self.split_tile(self._active, orientation, clone=clone_current)
+
+    def merge_tile(self, tile: _Tile) -> None:
+        """Unisce tile ai fratelli, adottando tutti i loro tab.
+
+        Il fratello può essere a sua volta un branch: in quel caso vengono
+        adottati i tab di tutte le foglie del sotto-albero, così nessun
+        documento viene perso durante la fusione.
+        """
+        parent, _ = self._find_parent(tile)
+        if parent is None:
+            return
+        siblings = [parent.widget(i) for i in range(parent.count())
+                    if parent.widget(i) is not tile]
+
+        for sibling in siblings:
+            for leaf in self._leaves(sibling):
+                metas = []
+                for i in range(leaf.tab_manager.count() - 1, -1, -1):
+                    meta = leaf.tab_manager.detach_tab(i)
+                    if meta is not None:
+                        metas.append(meta)
+                for meta in reversed(metas):
+                    tile.tab_manager.attach_tab(meta)
+
+        # Stacca tile dal branch, poi rimuove il branch dall'albero.
+        tile.setParent(None)
+        if parent is self._root:
+            while self._splitter.count():
+                self._splitter.widget(0).setParent(None)
+            destination = self._splitter
+            position = 0
+            new_root = tile
+        else:
+            gparent, gidx = self._find_parent(parent)
+            if gparent is None:
+                destination = self._splitter
+                position = 0
+            else:
+                gidx = gparent.indexOf(parent)
+                parent.setParent(None)
+                destination = gparent
+                position = max(0, min(gidx, destination.count()))
+            new_root = None
+
+        destination.insertWidget(position, tile)
+        for sibling in siblings:
+            sibling.setParent(None)
+            sibling.deleteLater()
+        parent.deleteLater()
+
+        if new_root is not None:
+            self._root = new_root
+        self._active = tile
+        self._refresh_aliases()
+        if self._sync_zoom:
+            self.set_sync_zoom(True)
+
+    def _hide_all_drop_zones(self) -> None:
+        for tile in self._leaves():
+            tile.hide_drop_zone()
+
+    def close_tile(self, tile: _Tile) -> None:
+        if len(self._leaves()) <= 1:
+            return
+        self.merge_tile(tile)
 
     def unsplit(self) -> None:
-        """Rimuove il pannello secondario e torna alla vista singola."""
-        if self._secondary is None:
-            return
-
-        # Chiudi tab del secondario silenziosamente
-        tm = self._secondary.tab_manager
-        for i in range(tm.count() - 1, -1, -1):
-            container = tm.widget(i)
-            editor = tm._editors.pop(container, None)
-            if editor:
-                tm._containers.pop(editor, None)
-                self.tab_closed.emit(editor)
-            tm.removeTab(i)
-
-        self._secondary.setParent(None)
-        self._secondary.deleteLater()
-        self._secondary = None
-        self._active = self._primary
-
-        ed = self._primary.tab_manager.current_editor()
-        if ed:
-            ed.setFocus()
+        if self._active is not None:
+            self.merge_tile(self._active)
 
     def rotate_split(self) -> None:
-        """Alterna tra split L/R e T/B."""
-        if self._secondary is None:
-            return
-        cur = self._splitter.orientation()
-        new_ori = (Qt.Orientation.Vertical
-                   if cur == Qt.Orientation.Horizontal
-                   else Qt.Orientation.Horizontal)
-        self._splitter.setOrientation(new_ori)
+        parent, _ = self._find_parent(self._active)
+        if parent is None:
+            orientation = (SPLIT_SIDE_BY_SIDE if self._active.width() >= self._active.height()
+                           else SPLIT_TOP_BOTTOM)
+            self.split_tile(self._active, orientation)
+            parent, _ = self._find_parent(self._active)
+        if parent is not None:
+            new = (SPLIT_TOP_BOTTOM if parent.orientation() == SPLIT_SIDE_BY_SIDE
+                   else SPLIT_SIDE_BY_SIDE)
+            parent.setOrientation(new)
+            QTimer.singleShot(0, lambda b=parent, o=new: self._balance(b, o))
 
     def is_split(self) -> bool:
-        return self._secondary is not None
+        return len(self._leaves()) > 1
 
     def split_orientation(self) -> Qt.Orientation:
-        return self._splitter.orientation()
+        parent, _ = self._find_parent(self._active)
+        return parent.orientation() if parent is not None else self._splitter.orientation()
 
-    # ── Sposta tab tra pannelli ───────────────────────────────────────────────
+    # ── Spostamento tab tra tile ─────────────────────────────────────────────
+
+    def register_tab_drag(self, tm, index: int) -> str | None:
+        tile = self.tile_for_tab_manager(tm)
+        widget = tm.widget(index)
+        if tile is None or widget is None:
+            return None
+        token = uuid4().hex
+        self._tab_drags[token] = (tile, widget)
+        return token
+
+    def unregister_tab_drag(self, token: str) -> None:
+        self._tab_drags.pop(token, None)
+
+    def move_tab(self, src: _Tile, dst: _Tile, widget, index: int = -1) -> None:
+        src_tm = src.tab_manager
+        old_index = src_tm.indexOf(widget)
+        if old_index < 0:
+            return
+        if src is dst:
+            if index < 0 or index == old_index:
+                return
+            if index > old_index:
+                index -= 1
+        meta = src_tm.detach_tab(old_index)
+        if meta is None:
+            return
+        dst.tab_manager.attach_tab(meta, index)
+        # Se era l'ultimo tab del pannello di partenza, chiude il pannello:
+        # non deve restare un tab "senza_nome" vuoto come segno del passaggio.
+        self._remove_empty_tile(src)
+        self.set_active_tile(dst)
 
     def move_to_other_panel(self) -> None:
-        """
-        Sposta il tab corrente dal pannello attivo all'altro.
-        Se non c'è split, lo attiva prima (senza clonare).
-        """
-        if self._secondary is None:
-            self.split(clone_current=False)
-
-        src = self._active
-        dst = self._secondary if src is self._primary else self._primary
-
-        editor = src.tab_manager.current_editor()
-        if not editor:
+        tile = self._active
+        if tile is None:
             return
+        editor = tile.tab_manager.current_editor()
+        widget = tile.tab_manager.currentWidget()
+        if editor is None or widget is None:
+            return
+        siblings = self._siblings(tile)
+        if siblings:
+            dst = siblings[0]
+        else:
+            orientation = (SPLIT_SIDE_BY_SIDE if tile.width() >= tile.height()
+                           else SPLIT_TOP_BOTTOM)
+            dst = self.split_tile(tile, orientation)
+        self.move_tab(tile, dst, widget)
 
-        # Salva stato
-        content  = editor.get_content()
-        encoding = editor.encoding
-        le       = editor.line_ending
-        path     = editor.file_path
-        line, col = editor.getCursorPosition()
+    # ── Drag & drop ──────────────────────────────────────────────────────────
 
-        # Chiudi sorgente senza dialog
-        idx = src.tab_manager.currentIndex()
-        src.tab_manager._close_tab_at(idx)
+    @staticmethod
+    def _zone_at(tile: _Tile, position) -> str:
+        rect = tile.rect()
+        if rect.width() <= 0 or rect.height() <= 0:
+            return ZONE_CENTER
+        ratio = 0.25
+        try:
+            from config.settings import Settings
+            ratio = float(Settings.instance().get("view/tiling_edge_ratio", 0.25))
+        except Exception:
+            ratio = 0.25
+        ratio = max(0.10, min(0.45, ratio))
+        dx = position.x() / rect.width()
+        dy = position.y() / rect.height()
+        distances = {
+            ZONE_LEFT: dx,
+            ZONE_RIGHT: 1.0 - dx,
+            ZONE_TOP: dy,
+            ZONE_BOTTOM: 1.0 - dy,
+        }
+        nearest = min(distances, key=distances.get)
+        if distances[nearest] < ratio:
+            return nearest
+        return ZONE_CENTER
 
-        # Apri nel pannello destinazione
-        new_ed = dst.tab_manager.new_tab(path=path)
-        new_ed.load_content(content, encoding, le)
-        new_ed.setCursorPosition(line, col)
-        new_ed.ensureLineVisible(line)
-        self._active = dst
+    def _is_special_editor_drop(self, editor, mime) -> bool:
+        """Immagini LaTeX/Markdown e .tex interno: gestione storica dell'editor."""
+        urls = [u for u in mime.urls() if u.isLocalFile()]
+        if not urls:
+            return False
+        from pathlib import Path as _Path
+        paths = [_Path(u.toLocalFile()) for u in urls]
+        try:
+            from ui.file_browser import FILEBROWSER_MIME
+            internal = mime.hasFormat(FILEBROWSER_MIME)
+        except Exception:
+            internal = False
+        language = str(getattr(editor, "_current_language", "")).lower()
+        fp = getattr(editor, "file_path", None)
+        is_latex = (language == "latex" or
+                    bool(fp and fp.suffix.lower() in {".tex", ".ltx", ".latex"}))
+        is_markdown = (language in {"markdown", "md"} or
+                       bool(fp and fp.suffix.lower() in {".md", ".markdown"}))
+        image_exts = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif",
+                      ".tiff", ".webp", ".svg", ".pdf", ".eps"}
+        if (is_latex or is_markdown) and any(p.suffix.lower() in image_exts for p in paths):
+            return True
+        if is_latex and internal and any(
+                p.suffix.lower() in {".tex", ".ltx", ".latex"} for p in paths):
+            return True
+        return False
 
-    # ── Sincronizzazione cursore ──────────────────────────────────────────────
+    def _tile_drop_event(self, tile: _Tile, obj, event) -> bool:
+        from ui.tab_manager import TILING_TAB_MIME
+
+        try:
+            from config.settings import Settings
+            enabled = bool(Settings.instance().get("view/tiling_enabled", True))
+        except Exception:
+            enabled = True
+        if not enabled:
+            return False
+
+        mime = event.mimeData()
+        kind = event.type()
+        drop_pos, global_pos = self._event_positions(tile, obj, event)
+
+        if mime.hasFormat(TILING_TAB_MIME):
+            if kind == QEvent.Type.DragLeave:
+                tile.hide_drop_zone()
+                return False
+            if kind == QEvent.Type.Drop:
+                tile.hide_drop_zone()
+                token = bytes(mime.data(TILING_TAB_MIME).data()).decode("utf-8", "replace")
+                info = self._tab_drags.get(token)
+                if info is None:
+                    return False
+                src, widget = info
+                zone = self._zone_at(tile, drop_pos)
+                if zone == ZONE_CENTER:
+                    bar = tile.tab_manager._tab_bar
+                    index = bar.tabAt(bar.mapFromGlobal(global_pos))
+                    self.move_tab(src, tile, widget, index)
+                else:
+                    dst = self.split_tile(tile, _ZONE_ORIENTATION[zone])
+                    self.move_tab(src, dst, widget)
+                event.acceptProposedAction()
+                return True
+            tile.show_drop_zone(self._zone_at(tile, drop_pos))
+            event.acceptProposedAction()
+            return True
+
+        if not mime.hasUrls():
+            return False
+
+        editor = self._editor_for_widget(obj)
+        if editor is None and isinstance(obj, _TileDropOverlay):
+            editor = tile.tab_manager.current_editor()
+        if editor is not None and self._is_special_editor_drop(editor, mime):
+            return False
+
+        if kind == QEvent.Type.DragLeave:
+            tile.hide_drop_zone()
+            return False
+
+        if kind == QEvent.Type.Drop:
+            tile.hide_drop_zone()
+            zone = self._zone_at(tile, drop_pos)
+            paths = [Path(u.toLocalFile()) for u in mime.urls() if u.isLocalFile()]
+            win = self.window()
+            if paths and hasattr(win, "open_files"):
+                if zone == ZONE_CENTER:
+                    win.open_files(paths, target_tile=tile, force_new=False)
+                else:
+                    self.split_tile(tile, _ZONE_ORIENTATION[zone], paths=paths)
+            event.acceptProposedAction()
+            return True
+
+        tile.show_drop_zone(self._zone_at(tile, drop_pos))
+        event.acceptProposedAction()
+        return True
+
+    def _event_positions(self, tile: _Tile, obj, event):
+        """Coordinate del drop nel tile e sullo schermo.
+
+        Se il ricevitore è l'overlay (finestra separata) le coordinate sono
+        relative all'overlay e vanno riconvertite nel sistema del tile.
+        """
+        try:
+            raw = event.position()
+            global_pos = obj.mapToGlobal(raw.toPoint())
+            if isinstance(obj, _TileDropOverlay):
+                local = tile.mapFromGlobal(global_pos)
+            else:
+                local = raw
+        except Exception:
+            global_pos = tile.mapToGlobal(QPoint(0, 0))
+            local = QPoint(0, 0)
+        return local, global_pos
+
+    # ── Sincronizzazione ──────────────────────────────────────────────────────
+
+    def _rebuild_sync(self) -> None:
+        if self._sync_rebuild_guard:
+            return
+        self._sync_rebuild_guard = True
+        try:
+            if self._sync_cursor:
+                self.set_sync_cursor(True)
+            if self._sync_zoom:
+                self.set_sync_zoom(True)
+        finally:
+            self._sync_rebuild_guard = False
 
     def set_sync_cursor(self, enabled: bool) -> None:
-        """
-        Sincronizza cursore e scroll tra i due pannelli.
-        Quando un pannello sposta il cursore o scorre, l'altro si allinea.
-        """
         self._sync_cursor = enabled
         self._sync_scroll_guard = False
-
-        # Disconnetti connessioni precedenti
-        for ed, slots in getattr(self, "_sync_connections", {}).items():
+        for ed, slots in list(self._sync_connections.items()):
             cursor_slot, scroll_slot = slots
             try:
                 ed.cursor_changed.disconnect(cursor_slot)
@@ -431,115 +916,161 @@ class SplitViewManager(QWidget):
                 ed.verticalScrollBar().valueChanged.disconnect(scroll_slot)
             except Exception:
                 pass
-        self._sync_connections: dict = {}
-
+        self._sync_connections = {}
         if not enabled:
             return
-
-        for panel in self._panels():
-            for ed in panel.tab_manager.all_editors():
+        for tile in self._leaves():
+            for ed in tile.tab_manager.all_editors():
                 def cursor_slot(ln, col, e=ed):
                     return self._on_sync_cursor_from(e, ln, col)
                 def scroll_slot(val, e=ed):
                     return self._on_sync_scroll_from(e, val)
-                ed.cursor_changed.connect(cursor_slot)
-                ed.verticalScrollBar().valueChanged.connect(scroll_slot)
-                self._sync_connections[ed] = (cursor_slot, scroll_slot)
+                try:
+                    ed.cursor_changed.connect(cursor_slot)
+                    ed.verticalScrollBar().valueChanged.connect(scroll_slot)
+                    self._sync_connections[ed] = (cursor_slot, scroll_slot)
+                except Exception:
+                    pass
 
     def set_sync_zoom(self, enabled: bool) -> None:
-        """Sincronizza il livello di zoom tra gli editor dei due pannelli."""
         self._sync_zoom = enabled
         self._sync_zoom_guard = False
-
-        for ed, slot in getattr(self, "_sync_zoom_connections", {}).items():
+        for ed, slot in list(self._sync_zoom_connections.items()):
             try:
                 ed.zoom_changed.disconnect(slot)
             except Exception:
                 pass
-        self._sync_zoom_connections: dict = {}
-
+        self._sync_zoom_connections = {}
         if not enabled:
             return
-
-        for panel in self._panels():
-            for ed in panel.tab_manager.all_editors():
+        for tile in self._leaves():
+            for ed in tile.tab_manager.all_editors():
                 def slot(level, e=ed):
                     return self._on_sync_zoom_from(e, level)
-                ed.zoom_changed.connect(slot)
-                self._sync_zoom_connections[ed] = slot
+                try:
+                    ed.zoom_changed.connect(slot)
+                    self._sync_zoom_connections[ed] = slot
+                except Exception:
+                    pass
+        eds = [t.tab_manager.current_editor() for t in self._leaves()]
+        if len(eds) > 1 and all(e is not None for e in eds):
+            self._on_sync_zoom_from(eds[0], eds[0].zoom_level)
 
-        primary_ed = self._primary.tab_manager.current_editor()
-        secondary_ed = (self._secondary.tab_manager.current_editor()
-                        if self._secondary is not None else None)
-        if primary_ed is not None and secondary_ed is not None:
-            self._on_sync_zoom_from(primary_ed, primary_ed.zoom_level)
+    def _sync_targets(self, sender_ed):
+        tile = self.tile_for_editor(sender_ed)
+        if tile is None:
+            return []
+        result = []
+        for sibling in self._siblings(tile):
+            ed = sibling.tab_manager.current_editor()
+            if ed is not None and ed is not sender_ed:
+                result.append(ed)
+        return result
 
     def _on_sync_zoom_from(self, sender_ed, level: int) -> None:
         if self._sync_zoom_guard:
             return
-        in_primary = sender_ed in self._primary.tab_manager.all_editors()
-        other = self._secondary if in_primary else self._primary
-        if other is None:
-            return
-        other_ed = other.tab_manager.current_editor()
-        if other_ed is None or other_ed is sender_ed:
-            return
         self._sync_zoom_guard = True
         try:
-            other_ed.zoomTo(level)
+            for ed in self._sync_targets(sender_ed):
+                ed.zoomTo(level)
         finally:
             self._sync_zoom_guard = False
 
     def _on_sync_cursor_from(self, sender_ed, line: int, col: int) -> None:
-        """line e col sono 1-based (da cursor_changed); converti a 0-based per QScintilla."""
-        in_primary = sender_ed in self._primary.tab_manager.all_editors()
-        other = self._secondary if in_primary else self._primary
-        if other is None:
-            return
-        other_ed = other.tab_manager.current_editor()
-        if other_ed and other_ed is not sender_ed:
-            line0 = max(0, min(line - 1, other_ed.lines() - 1))
-            col0  = max(0, col - 1)
-            other_ed.blockSignals(True)
-            other_ed.setCursorPosition(line0, col0)
-            other_ed.ensureLineVisible(line0)
-            other_ed.blockSignals(False)
+        for ed in self._sync_targets(sender_ed):
+            line0 = max(0, min(line - 1, ed.lines() - 1))
+            col0 = max(0, col - 1)
+            ed.blockSignals(True)
+            ed.setCursorPosition(line0, col0)
+            ed.ensureLineVisible(line0)
+            ed.blockSignals(False)
 
     def _on_sync_scroll_from(self, sender_ed, value: int) -> None:
-        """Sincronizza la posizione verticale dello scroll nell'altro pannello."""
-        if getattr(self, "_sync_scroll_guard", False):
+        if self._sync_scroll_guard:
             return
-        in_primary = sender_ed in self._primary.tab_manager.all_editors()
-        other = self._secondary if in_primary else self._primary
-        if other is None:
-            return
-        other_ed = other.tab_manager.current_editor()
-        if other_ed and other_ed is not sender_ed:
-            self._sync_scroll_guard = True
-            other_ed.verticalScrollBar().setValue(value)
+        self._sync_scroll_guard = True
+        try:
+            for ed in self._sync_targets(sender_ed):
+                ed.verticalScrollBar().setValue(value)
+        finally:
             self._sync_scroll_guard = False
 
-    # ── Connessioni segnali pannello ──────────────────────────────────────────
+    # ── Connessioni pannelli ─────────────────────────────────────────────────
 
-    def _connect_panel(self, panel: _SplitPanel) -> None:
-        tm = panel.tab_manager
+    def _connect_panel(self, tile: _Tile) -> None:
+        tm = tile.tab_manager
         tm.current_editor_changed.connect(
-            lambda ed, p=panel: self._on_panel_editor_changed(ed, p)
+            lambda ed, p=tile: self._on_panel_editor_changed(ed, p)
         )
         tm.tab_modified_changed.connect(self.tab_modified_changed)
         tm.tab_closed.connect(self.tab_closed)
 
-    def _on_panel_editor_changed(self, editor, panel: _SplitPanel) -> None:
-        # Il pannello che emette il segnale diventa attivo
-        self._active = panel
-        if self._sync_zoom:
-            self.set_sync_zoom(True)
+    def _on_panel_editor_changed(self, editor, tile: _Tile) -> None:
+        self._active = tile
+        self._rebuild_sync()
         self.current_editor_changed.emit(editor)
 
-    # ── Utility ───────────────────────────────────────────────────────────────
+    def _panels(self) -> list[_Tile]:
+        return self._leaves()
 
-    def _panels(self) -> list[_SplitPanel]:
-        result = [self._primary]
-        if self._secondary:
-            result.append(self._secondary)
-        return result
+    # ── Persistenza layout ───────────────────────────────────────────────────
+
+    def layout_state(self) -> dict:
+        def node_state(node):
+            if isinstance(node, _Tile):
+                return {"type": "leaf", "id": node.id}
+            orientation = ("horizontal" if node.orientation() == SPLIT_SIDE_BY_SIDE
+                           else "vertical")
+            sizes = [round(v) for v in node.sizes()]
+            result = {
+                "type": "branch",
+                "orientation": orientation,
+                "children": [node_state(node.widget(i)) for i in range(node.count())],
+            }
+            if len(sizes) == 2 and all(s > 0 for s in sizes):
+                result["sizes"] = sizes
+            return result
+        return node_state(self._root)
+
+    def restore_layout(self, state: dict) -> None:
+        def build(node_state):
+            if not isinstance(node_state, dict):
+                return self._new_tile()
+            if node_state.get("type") == "leaf":
+                return self._new_tile(str(node_state.get("id") or uuid4().hex))
+            orientation = (SPLIT_TOP_BOTTOM if node_state.get("orientation") == "vertical"
+                           else SPLIT_SIDE_BY_SIDE)
+            children = [build(c) for c in node_state.get("children", [])[:2]]
+            while len(children) < 2:
+                children.append(self._new_tile())
+            return _TileBranch(self, orientation, children[0], children[1],
+                               node_state.get("sizes"))
+
+        root = build(state)
+        self._replace_root(root)
+        # Le dimensioni dei QSplitter sono significative solo dopo il primo
+        # layout: applicarle nel stesso tick verrebbero ricalcolate a zero.
+        QTimer.singleShot(
+            0, lambda r=root, s=state: self._apply_saved_sizes(r, s)
+        )
+
+    def _apply_saved_sizes(self, widget, state) -> None:
+        if not isinstance(widget, _TileBranch) or not isinstance(state, dict):
+            return
+        sizes = state.get("sizes")
+        if isinstance(sizes, list) and len(sizes) == 2:
+            widget.setSizes([int(sizes[0]), int(sizes[1])])
+        children = state.get("children", [])
+        if isinstance(children, list):
+            for i in range(min(widget.count(), len(children))):
+                self._apply_saved_sizes(widget.widget(i), children[i])
+
+    def active_tile_id(self) -> str | None:
+        return self._active.id if self._active else None
+
+    def set_active_tile_id(self, tile_id: str) -> None:
+        for tile in self._leaves():
+            if tile.id == tile_id:
+                self.set_active_tile(tile)
+                return

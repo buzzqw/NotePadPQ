@@ -91,6 +91,9 @@ _DEFAULTS: dict[str, Any] = {
     "view/quick_search":       False,   # mini barra di ricerca nella toolbar
     "view/statusbar":          True,
     "view/split_sync_zoom":    False,
+    # Editor tiling (drag & drop dei file per costruire il layout)
+    "view/tiling_enabled":     True,
+    "view/tiling_edge_ratio":  0.25,   # frazione di bordo che innesca lo split
     # Controllo ortografico
     "spellcheck/enabled":      False,
     "spellcheck/language":     "it",

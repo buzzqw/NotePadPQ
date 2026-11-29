@@ -15,8 +15,8 @@ from __future__ import annotations
 from functools import partial
 from pathlib import Path
 
-from PyQt6.QtCore import QFileSystemWatcher, QPoint, Qt, pyqtSignal
-from PyQt6.QtGui import QColor
+from PyQt6.QtCore import QFileSystemWatcher, QMimeData, QPoint, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QDrag, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
     QMenu,
@@ -31,6 +31,9 @@ from PyQt6.QtWidgets import (
 from core.memory import schedule_trim
 from editor.editor_widget import EditorWidget
 from i18n.i18n import tr
+
+# MIME usato per trascinare una tab da un tile all'altro dell'editor tiling.
+TILING_TAB_MIME = "application/x-notepadpq-tab"
 
 # ─── TabContainer ─────────────────────────────────────────────────────────────
 
@@ -83,7 +86,13 @@ class TabContainer(QWidget):
 # ─── TabBar ───────────────────────────────────────────────────────────────────
 
 class TabBar(QTabBar):
-    """QTabBar con doppio click per nuovo tab e middle click per chiudere."""
+    """QTabBar con drag fra tile, doppio click per nuovo tab e middle click per chiudere.
+
+    Il riordino interno è gestito dal manager dell'editor tiling: il drag
+    dei tab usa un MIME dedicato così la stessa tab può essere spostata da
+    un pannello all'altro senza ricreare l'editor (e quindi senza perdere
+    undo stack, watcher e stato del lexer).
+    """
 
     new_tab_requested    = pyqtSignal()
     close_tab_requested  = pyqtSignal(int)
@@ -91,10 +100,13 @@ class TabBar(QTabBar):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setTabsClosable(True)
-        self.setMovable(True)
+        self.setMovable(False)
         self.setUsesScrollButtons(True)
         self.setElideMode(Qt.TextElideMode.ElideRight)
         self.setExpanding(False)
+        self._press_index = -1
+        self._press_pos = QPoint()
+        self._dragging = False
 
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -107,7 +119,70 @@ class TabBar(QTabBar):
             idx = self.tabAt(event.pos())
             if idx >= 0:
                 self.close_tab_requested.emit(idx)
+        elif event.button() == Qt.MouseButton.LeftButton:
+            self._press_index = self.tabAt(event.pos())
+            self._press_pos = QPoint(event.pos())
         super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if (not self._dragging
+                and self._press_index >= 0
+                and event.buttons() & Qt.MouseButton.LeftButton
+                and (event.pos() - self._press_pos).manhattanLength()
+                >= QApplication.startDragDistance()):
+            self._dragging = True
+            self._start_tab_drag(self._press_index)
+            self._press_index = -1
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._press_index = -1
+        self._dragging = False
+        super().mouseReleaseEvent(event)
+
+    def _start_tab_drag(self, index: int) -> None:
+        # Cerca il manager Risalendo i genitori: window() può non essere la
+        # MainWindow quando il tile è ospitato in un dock o in un dialog.
+        manager = None
+        widget = self
+        while widget is not None:
+            if hasattr(widget, "register_tab_drag"):
+                manager = widget
+                break
+            widget = widget.parent()
+        if manager is None:
+            manager = getattr(self.window(), "_tab_manager", None)
+        if manager is None or not hasattr(manager, "register_tab_drag"):
+            return
+        token = manager.register_tab_drag(self.parent(), index)
+        if token is None:
+            return
+
+        mime = QMimeData()
+        mime.setData(TILING_TAB_MIME, token.encode("utf-8"))
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        # Se il drag viene annullato (Esc) o nessun widget accetta il drop,
+        # l'anteprima verrebbe altrimenti lasciata sullo schermo.
+        def _clear_preview(*_args):
+            try:
+                manager._hide_all_drop_zones()
+            except (RuntimeError, AttributeError):
+                pass
+
+        try:
+            drag.destroyed.connect(_clear_preview)
+        except Exception:
+            pass
+        rect = self.tabRect(index)
+        if not rect.isEmpty():
+            pixmap = QPixmap(rect.size())
+            pixmap.fill(self.palette().window().color())
+            drag.setPixmap(pixmap)
+            drag.setHotSpot(rect.center() - rect.topLeft())
+        drag.exec(Qt.DropAction.MoveAction)
+        manager.unregister_tab_drag(token)
 
 
 class TabManager(QTabWidget):
@@ -119,14 +194,20 @@ class TabManager(QTabWidget):
     current_editor_changed  = pyqtSignal(object)   # EditorWidget | None
     tab_modified_changed    = pyqtSignal(object, bool)  # editor, modified
     tab_closed              = pyqtSignal(object)    # editor
+    last_tab_closed         = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        # I tile dell'editor tiling chiudono il pannello quando restano senza
+        # tab; un TabManager standalone mantiene il tab vuoto di default.
+        self._keep_empty_tab = True
 
         self._tab_bar = TabBar(self)
         self.setTabBar(self._tab_bar)
         self.setDocumentMode(True)
-        self.setMovable(True)
+        # Il riordino dei tab è gestito dal drag MIME del tiling: il movable
+        # di Qt verrebbe riconfigurato qui e ruberebbe il drag ai pannelli.
+        self.setMovable(False)
 
         # Mappa widget_tab → EditorWidget
         self._editors: dict[QWidget, EditorWidget] = {}
@@ -253,10 +334,14 @@ class TabManager(QTabWidget):
             self.setTabToolTip(idx, str(path))
         self.setCurrentIndex(idx)
 
-        # Connette segnali modifica
-        editor.modified_changed.connect(
-            lambda mod, ed=editor: self._on_editor_modified(ed, mod)
-        )
+        # Connette segnali modifica. Il slot viene salvato sull'editor perché
+        # lo spostamento fra tile debba poterlo scollegare e ricollegare
+        # al nuovo TabManager senza ricreare l'editor.
+        def _on_modified_slot(mod, ed=editor):
+            self._on_editor_modified(ed, mod)
+
+        editor._tm_modified_slot = _on_modified_slot
+        editor.modified_changed.connect(_on_modified_slot)
 
         editor.setFocus()
 
@@ -461,6 +546,111 @@ class TabManager(QTabWidget):
             bar.setTabTextColor(idx, QColor())
             self.setTabToolTip(idx, str(path) if path else "")
 
+    # ── Trasferimento tab fra pannelli ───────────────────────────────────────
+
+    def detach_tab(self, index: int) -> dict | None:
+        """Rimuove il tab dal manager senza distruggere il suo widget.
+
+        Restituisce un dizionario di metadati da passare ad
+        :meth:`attach_tab` nel TabManager di destinazione. A differenza di
+        ``_close_tab_at`` non viene chiamato ``deleteLater()`` e il watcher
+        resta figlio dell'editor, quindi undo stack, lexer e monitoring del
+        file sopravvivono allo spostamento fra tile.
+        """
+        if index < 0 or index >= self.count():
+            return None
+        widget = self.widget(index)
+        if widget is None:
+            return None
+        editor = self._editors.get(widget)
+        meta = {
+            "widget": widget,
+            "editor": editor,
+            "text": self.tabText(index),
+            "tooltip": self.tabToolTip(index),
+            "color": self.tabBar().tabTextColor(index),
+            "custom_path": self._custom_tabs.get(widget),
+            "is_custom": widget in self._custom_tabs,
+            "deferred": bool(getattr(editor, "_deferred_load", False)) if editor else False,
+        }
+        if widget in self._mru:
+            self._mru.remove(widget)
+        if editor is not None:
+            slot = getattr(editor, "_tm_modified_slot", None)
+            if slot is not None:
+                try:
+                    editor.modified_changed.disconnect(slot)
+                except (TypeError, RuntimeError):
+                    pass
+            editor._tm_modified_slot = None
+            self._editors.pop(widget, None)
+            self._containers.pop(editor, None)
+        self._cancel_deferred_custom_close(widget)
+        self._custom_tabs.pop(widget, None)
+        self.removeTab(index)
+        return meta
+
+    def attach_tab(self, meta: dict, index: int = -1) -> None:
+        """Inserisce un tab precedentemente staccato con ``detach_tab``."""
+        if not isinstance(meta, dict):
+            return
+        widget = meta.get("widget")
+        if widget is None:
+            return
+        if index < 0 or index > self.count():
+            index = self.count()
+        editor = meta.get("editor")
+
+        self.insertTab(index, widget, str(meta.get("text", "")))
+        if meta.get("tooltip"):
+            self.setTabToolTip(index, meta["tooltip"])
+        color = meta.get("color")
+        if color is not None:
+            self.tabBar().setTabTextColor(index, color)
+
+        if editor is not None:
+            self._editors[widget] = editor
+            self._containers[editor] = widget
+            def _on_modified_slot(mod, ed=editor):
+                self._on_editor_modified(ed, mod)
+
+            editor._tm_modified_slot = _on_modified_slot
+            editor.modified_changed.connect(_on_modified_slot)
+            if meta.get("deferred"):
+                self.set_tab_deferred(editor, True)
+        elif meta.get("is_custom"):
+            self._custom_tabs[widget] = meta.get("custom_path")
+            if hasattr(widget, "modified_changed"):
+                widget.modified_changed.connect(
+                    lambda mod, w=widget: self._on_custom_tab_modified(w, mod)
+                )
+
+        if widget in self._mru:
+            self._mru.remove(widget)
+        self._mru.insert(0, widget)
+        self.setCurrentIndex(index)
+
+    def transfer_all_from(self, other: TabManager) -> None:
+        """Adotta tutti i tab di un altro manager (usato nel merge dei tile)."""
+        metas = []
+        for i in range(other.count() - 1, -1, -1):
+            meta = other.detach_tab(i)
+            if meta is not None:
+                metas.append(meta)
+        for meta in reversed(metas):
+            self.attach_tab(meta)
+
+    def move_tab_widget(self, widget, index: int) -> None:
+        """Riordina un tab già presente in questo manager."""
+        old = self.indexOf(widget)
+        if old < 0 or index < 0 or index == old:
+            return
+        if index > old:
+            index -= 1
+        meta = self.detach_tab(old)
+        if meta is not None:
+            self.attach_tab(meta, index)
+
     def _on_close_requested(self, index: int) -> bool:
         """Request a tab close, returning False only when it was cancelled."""
         if index < 0 or index >= self.count():
@@ -559,7 +749,10 @@ class TabManager(QTabWidget):
             # signal lambdas) stayed alive until the main window was destroyed.
             container.deleteLater()
         if self.count() == 0:
-            self.new_tab()
+            if self._keep_empty_tab:
+                self.new_tab()
+            else:
+                self.last_tab_closed.emit()
 
     def close_current_tab(self) -> None:
         self._on_close_requested(self.currentIndex())

@@ -948,8 +948,24 @@ Divides the editor area into two panels for working on two files (or two points 
 | Sync cursor between panels | View menu → Split View |
 | Sync zoom between panels | View menu → Split View |
 | Remove split | `Ctrl+Alt+1` |
+| Close current panel | `Ctrl+Alt+W` |
 
 **Sync zoom between panels** keeps the zoom level of the current editors aligned. When enabled, it immediately copies the primary panel's zoom to the secondary panel; the setting is remembered between launches. Subsequent zoom changes are propagated in both directions.
+
+### Tiling editor
+
+The editor can be divided into any number of panels by drag & drop.
+
+- Drag a file from the **File Browser** into the editor area:
+  - in the **centre** of a panel, the file opens in that panel;
+  - on an **edge** (left, right, top, bottom), a new panel is created: a dark overlay previews where it will be placed.
+- Splits are recursive: dropping another file near the bottom of an already split panel splits only that panel.
+- You can **drag a tab** from one panel to another: the editor is moved without losing its undo history, file watcher or lexer state.
+- Closing or moving away the last tab of a panel **closes the panel** itself: no empty tabs are created. Only the last remaining panel keeps an empty tab.
+- `Ctrl+Alt+2`/`Ctrl+Alt+3` split the active panel; `Ctrl+Alt+1` merges it with its neighbours (adopting their tabs); `Ctrl+Alt+W` closes the active panel.
+- The panel layout is saved in the session and restored at startup.
+
+Preferences → Editor lets you disable tiling or adjust the width of the edge zone that triggers a split.
 
 ---
 

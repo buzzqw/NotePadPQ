@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import (
 
 from core.persistence import atomic_write_json, load_json
 from core.platform import get_config_dir
-from core.session import restore_cursor_after_load
+from core.session import _valid_tiling_layout, restore_cursor_after_load
 from i18n.i18n import tr
 
 if TYPE_CHECKING:
@@ -55,12 +55,18 @@ def _valid_named_session(data: object) -> bool:
         return False
     if "current_index" in data and not _is_int(data["current_index"]):
         return False
+    if "current_tile" in data and not isinstance(data["current_tile"], str):
+        return False
+    if "layout" in data and not _valid_tiling_layout(data["layout"]):
+        return False
     for tab in data["tabs"]:
         if not (isinstance(tab, dict) and isinstance(tab.get("path"), str)):
             return False
         if any(field in tab and not _is_int(tab[field]) for field in ("line", "col")):
             return False
         if "encoding" in tab and not isinstance(tab["encoding"], str):
+            return False
+        if "tile" in tab and not isinstance(tab["tile"], str):
             return False
     return True
 
@@ -77,15 +83,23 @@ def save_named_session(name: str, main_window: MainWindow) -> bool:
         "current_index": tm.currentIndex(),
         "tabs": [],
     }
+    if hasattr(tm, "layout_state"):
+        data["layout"] = tm.layout_state()
+        data["current_tile"] = tm.active_tile_id()
     for editor in tm.all_editors():
         if editor.file_path and editor.file_path.exists():
             line, col = editor.getCursorPosition()
-            data["tabs"].append({
+            entry = {
                 "path": str(editor.file_path),
                 "line": line,
                 "col": col,
                 "encoding": editor.encoding,
-            })
+            }
+            if hasattr(tm, "tile_id_for_editor"):
+                tile_id = tm.tile_id_for_editor(editor)
+                if tile_id:
+                    entry["tile"] = tile_id
+            data["tabs"].append(entry)
     try:
         atomic_write_json(path, data)
         return True
@@ -105,18 +119,32 @@ def load_named_session(name: str, main_window: MainWindow) -> bool:
     if not isinstance(data, dict):
         return False
 
+    tm = main_window._tab_manager
+    if isinstance(data.get("layout"), dict) and hasattr(tm, "restore_layout"):
+        try:
+            tm.restore_layout(data["layout"])
+        except Exception:
+            pass
+
     for tab in data["tabs"]:
         p = Path(tab.get("path", ""))
         if p.is_file():
-            main_window.open_files([p])
+            tile = (tm.tile_by_id(tab["tile"])
+                    if tab.get("tile") and hasattr(tm, "tile_by_id") else None)
+            main_window.open_files([p], target_tile=tile, force_new=True)
             restore_cursor_after_load(
                 main_window, p, tab.get("line", 0), tab.get("col", 0),
                 positions_are_one_based=False,
             )
 
+    if data.get("current_tile") and hasattr(tm, "set_active_tile_id"):
+        tm.set_active_tile_id(data["current_tile"])
     idx = data.get("current_index", 0)
-    if 0 <= idx < main_window._tab_manager.count():
-        main_window._tab_manager.setCurrentIndex(idx)
+    if 0 <= idx < tm.count():
+        if tm._active is not None and idx < tm._active.tab_manager.count():
+            tm._active.tab_manager.setCurrentIndex(idx)
+        else:
+            tm.setCurrentIndex(idx)
     return True
 
 

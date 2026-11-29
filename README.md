@@ -32,7 +32,7 @@ are added through integrated panels and optional plugins.
 | Area | Included capabilities |
 |---|---|
 | **Editor** | 40+ language modes, QScintilla and Pygments lexers, folding, minimap, smart highlighting, autocomplete, snippets, macros, multi-cursor, optional Vim mode and configurable typography |
-| **Projects and files** | Tabs, split views, session restore, project manager, recent files, external-change handling, tail mode and paged editing for files of at least 200 MB |
+| **Projects and files** | Tabs, tiling split views (drag & drop), session restore with layout, project manager, recent files, external-change handling, tail mode and paged editing for files of at least 200 MB |
 | **LaTeX** | Root-file resolution, latexmk profiles, BibTeX/Biber awareness, Function List, completion, diagnostics, templates, PDF preview and bidirectional SyncTeX |
 | **Build system** | 11 built-in profiles, custom profiles, variables, environment overrides, pre/post hooks, pipelines, task discovery, concurrent jobs and clickable diagnostics |
 | **Preview** | Markdown, HTML, reStructuredText, LaTeX structure, PDF, images, equations, Mermaid and integrated PDF search/selection tools |
@@ -114,7 +114,8 @@ automatically, so the two cannot drift.
 - Find/Replace with Python regular expressions and capture-group substitution.
 - Search across open tabs and recursive search/replace on files on disk.
 - Bookmarks, five-color marks, go-to-line and matching-bracket navigation.
-- Horizontal and vertical split view, cloned tabs and MRU tab switching
+- Recursive tiling editor: drag a file to an edge to split, drag tabs between
+  panels; horizontal and vertical splits, cloned tabs and MRU tab switching
   (`Ctrl+Tab`).
 - Files of at least 200 MB are loaded progressively in paged mode. Page navigation,
   approximate global line navigation and streaming save remain available;
@@ -426,8 +427,8 @@ sistema di plugin estendibile.
 Le aree principali sono:
 
 - editor QScintilla/Pygments per oltre 40 linguaggi, autocomplete, macro,
-  multi-cursore, modalità Vim opzionale, minimap, split view e recupero
-  sessione;
+  multi-cursore, modalità Vim opzionale, minimap, editor tiling con split
+  tramite drag & drop e recupero sessione;
 - workflow LaTeX completo con root project, `latexmk`, BibTeX/Biber, Function
   List gerarchica, template, diagnostica, PDF preview e SyncTeX bidirezionale;
 - investimento specifico sulle prestazioni dei file LaTeX grandi: su `OBSSv2.tex`

@@ -1616,6 +1616,10 @@ class MainWindow(QMainWindow):
             "unsplit",          "Ctrl+Alt+1",
             lambda: self._tab_manager.unsplit()
         ))
+        sub_split.addAction(self._act(
+            "close_tile",       "Ctrl+Alt+W",
+            lambda: self._tab_manager.close_tile(self._tab_manager._active)
+        ))
         self._sep(m)
 
         # Modalità
@@ -2844,8 +2848,16 @@ class MainWindow(QMainWindow):
         return "cancel"
 
     @profile_operation("ui.open_files")
-    def open_files(self, paths: list[Path]) -> None:
-        """Apre una lista di file in nuovi tab (chiamato anche da drag&drop)."""
+    def open_files(self, paths: list[Path], *, target_tile=None,
+                   force_new: bool = False) -> None:
+        """Apre una lista di file in nuovi tab (chiamato anche da drag&drop).
+
+        target_tile   : tile dell'editor tiling in cui aprire i file
+                        (None = pannello attivo).
+        force_new     : se True apre comunque un nuovo tab anche quando il
+                        file è già aperto in un altro tile (usato dal drop
+                        su una zona di split).
+        """
         for path in paths:
             if not path.is_file():
                 continue
@@ -2886,13 +2898,20 @@ class MainWindow(QMainWindow):
                     plugin.open_document(path)
                     continue
                 # Plugin non caricato: apre come testo normale
-            # Controlla se il file è già aperto
-            existing = self._tab_manager.find_tab_by_path(path)
-            if existing is not None:
-                self._tab_manager.set_current_index(existing)
+            # Controlla se il file è già aperto (il drop su una zona di split
+            # deve invece aprirlo comunque nel nuovo tile).
+            found = self._tab_manager.find_tab(path)
+            if found is not None and not force_new:
+                tile, idx = found
+                self._tab_manager.set_active_tile(tile)
+                tile.tab_manager.setCurrentIndex(idx)
                 continue
             try:
-                tab = self._tab_manager.new_tab(path=path)
+                if target_tile is not None:
+                    tab = target_tile.tab_manager.new_tab(path=path)
+                    self._tab_manager.set_active_tile(target_tile)
+                else:
+                    tab = self._tab_manager.new_tab(path=path)
                 self._start_load_into(tab, path)
             except Exception as e:
                 QMessageBox.critical(

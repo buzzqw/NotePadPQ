@@ -26,6 +26,7 @@ import os
 import queue
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -226,8 +227,11 @@ DEFAULT_PROFILES: dict[str, dict] = {
 _RE_LATEX_FILE  = re.compile(r'\(([^\s()]+\.(?:tex|ltx|latex|sty|cls|def|cfg|fd|clo))\b')
 _RE_LATEX_BANG  = re.compile(r'!\s*(.+)')
 _RE_LATEX_LNUM  = re.compile(r'^l\.(\d+)')
-_RE_LATEX_MODERN = re.compile(r'([^\s:]+\.(?:tex|ltx|latex|sty|cls|aux)):(\d+):\s*(.+)')
+_RE_LATEX_MODERN = re.compile(
+    r'((?:[A-Za-z]:)?[^\s:]+\.(?:tex|ltx|latex|sty|cls|aux)):(\d+):\s*(.+)'
+)
 _RE_LATEX_WARN  = re.compile(r'(?:LaTeX|Package|Class)[\w\s]*Warning:\s*(.+)')
+_RE_LATEX_BOX   = re.compile(r'(?:Overfull|Underfull)\s+\\[hv]box.*')
 _RE_LATEX_LREF  = re.compile(r'l\.(\d+)')
 
 
@@ -799,6 +803,8 @@ class BuildManager(QObject):
         self._profile_overrides: dict[str, str] = {}
         self._project_configs: dict[Path, tuple[int, dict]] = {}
         self._build_contexts: dict[str, object] = {}
+        # run_id -> (ramdisk_dir, final_dir, basename, final_context)
+        self._ramdisk_pending: dict[str, tuple] = {}
         self._build_states: dict[str, str] = {}
         self._load_user_profiles()
 
@@ -953,13 +959,52 @@ class BuildManager(QObject):
     def release_build_context(self, run_id: str) -> None:
         """Rilascia il testo completo conservato per una build terminata."""
         self._build_contexts.pop(run_id, None)
+        self._ramdisk_pending.pop(run_id, None)
 
     def _finish_without_worker(self, run_id: str, message: str,
                                state: str = BUILD_STATE_FAILED) -> None:
         """Close a run that failed before a worker could be started."""
+        self._ramdisk_pending.pop(run_id, None)
         self._set_build_state(run_id, state)
         self.build_output.emit(run_id, message)
         self.build_done.emit(run_id, False, message)
+
+    def _finalize_ramdisk_output(self, run_id: str) -> bool:
+        """Copia PDF/SyncTeX dal tmpfs alla cartella finale, in Python."""
+        info = self._ramdisk_pending.pop(run_id, None)
+        if info is None:
+            return True
+        src_dir, final_dir, stem, final_context = info
+        src_pdf = Path(src_dir) / f"{stem}.pdf"
+        if not src_pdf.exists():
+            self.build_output.emit(run_id, tr(
+                "build.ramdisk_no_pdf",
+                default="RAM disk build finished but the PDF was not found: {path}",
+                path=str(src_pdf),
+            ))
+            return False
+        try:
+            Path(final_dir).mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_pdf, Path(final_dir) / src_pdf.name)
+            synctex = Path(src_dir) / f"{stem}.synctex.gz"
+            if synctex.exists():
+                shutil.copy2(synctex, Path(final_dir) / synctex.name)
+        except OSError as exc:
+            self.build_output.emit(run_id, tr(
+                "build.ramdisk_copy_failed",
+                default="Cannot copy the build output from the RAM disk: {error}",
+                error=str(exc),
+            ))
+            return False
+        # D'ora in poi preview e click sugli errori devono usare la cartella
+        # finale, non il tmpfs che sparisce al logout.
+        self._build_contexts[run_id] = final_context
+        self.build_output.emit(run_id, tr(
+            "build.ramdisk_copied",
+            default="Build output copied from RAM disk to {path}",
+            path=str(final_dir),
+        ))
+        return True
 
     # ── Esecuzione ────────────────────────────────────────────────────────────
 
@@ -991,6 +1036,16 @@ class BuildManager(QObject):
         file_path = editor_file_path
         if not run_id:
             run_id = f"build_{uuid4().hex[:8]}"
+
+        # Una sola compilazione per volta: due latexmk/pdflatex concorrenti
+        # condividono .aux/.pdf e possono corrompere l'output. Lo stesso vale
+        # per la compilazione automatica della preview.
+        if self.is_running():
+            self._finish_without_worker(run_id, tr(
+                "build.already_running",
+                default="A build is already running: wait for it to finish.",
+            ))
+            return False
 
         from config.settings import Settings
         if Settings.instance().get("build/save_before", True):
@@ -1034,7 +1089,6 @@ class BuildManager(QObject):
             self.release_build_context(run_id)
             return False
 
-        ramdisk_copy_cmd = ""
         if latex_context:
             output_ref = (profile.get("output_directory")
                           or profile.get("output_dir"))
@@ -1042,13 +1096,19 @@ class BuildManager(QObject):
                 final_dir = get_output_directory(latex_context.root, output_ref)
                 ramdisk_dir = self._ramdisk_build_dir(latex_context.root)
                 if ramdisk_dir:
-                    output_ref = str(ramdisk_dir)
-                    dest = shlex.quote(str(final_dir))
-                    ramdisk_copy_cmd = (
-                        f'mkdir -p {dest} && '
-                        f'cp -f "${{OUTDIR}}/${{BASENAME}}.pdf" '
-                        f'"${{OUTDIR}}/${{BASENAME}}.synctex.gz" {dest}/ 2>/dev/null; true'
+                    # La compilazione avviene su tmpfs; il PDF/SyncTeX viene
+                    # copiato nella cartella finale in Python solo a build
+                    # riuscita. Un comando `cp` dentro l'hook veniva reso
+                    # invalido da percorsi con spazi e nascondeva gli errori.
+                    final_context = self._latex_context(
+                        latex_context.current_file, latex_context.content,
+                        output_ref,
                     )
+                    self._ramdisk_pending[run_id] = (
+                        ramdisk_dir, final_dir, latex_context.root.stem,
+                        final_context,
+                    )
+                    output_ref = str(ramdisk_dir)
                 else:
                     self.build_output.emit(run_id, tr(
                         "build.ramdisk_unavailable",
@@ -1071,9 +1131,6 @@ class BuildManager(QObject):
 
         pipeline = profile.get("pipeline", [])
         if pipeline:
-            if ramdisk_copy_cmd:
-                pipeline = [*pipeline, {"name": "RAM disk → cartella predefinita",
-                                        "cmd": ramdisk_copy_cmd, "stop_on_error": False}]
             return self._run_pipeline(
                 run_id, pipeline, file_path, editor, profile, interactive,
                 latex_context.output_directory if latex_context else None,
@@ -1121,9 +1178,6 @@ class BuildManager(QObject):
                     })
                 auxiliary_pipeline.append({"name": "LaTeX finale", "cmd": command,
                                            "stop_on_error": True})
-                if ramdisk_copy_cmd:
-                    auxiliary_pipeline.append({"name": "RAM disk → cartella predefinita",
-                                               "cmd": ramdisk_copy_cmd, "stop_on_error": False})
                 return self._run_pipeline(
                     run_id, auxiliary_pipeline, file_path, editor, profile,
                     interactive, latex_context.output_directory,
@@ -1142,8 +1196,6 @@ class BuildManager(QObject):
             env["NOTEPADPQ_BIB_BACKEND"] = backend
 
         post_hook = profile.get("post_hook", "")
-        if ramdisk_copy_cmd:
-            post_hook = f"{ramdisk_copy_cmd} && {post_hook}" if post_hook else ramdisk_copy_cmd
 
         command = self._expand_profile_command(
             command, file_path, editor,
@@ -1658,7 +1710,12 @@ class BuildManager(QObject):
         if not ok and self._maybe_retry_after_stale_aux(run_id, worker):
             return
 
-        if ok:
+        if ok and not self._finalize_ramdisk_output(run_id):
+            ok = False
+            msg = tr("build.ramdisk_copy_failed_short",
+                     default="Build succeeded but the output could not be "
+                             "copied back from the RAM disk.")
+        elif ok:
             msg = tr("msg.build_finished_ok", seconds=f"{secs:.1f}")
         elif getattr(worker, "_outcome", (None,))[0] == "timeout":
             msg = tr("build.timeout", seconds=f"{secs:g}",
@@ -1929,8 +1986,13 @@ class BuildManager(QObject):
         current_file: str = ""
         main_file: str = ""
         lines = output.splitlines()
+        # Precalcola i riferimenti l.N una volta: servirà sia agli errori sia
+        # ai warning, mantenendo la mappatura file/riga del punto esatto.
+        line_refs = list(_RE_LATEX_LREF.finditer(output))
+        ref_starts = [ref.start() for ref in line_refs]
 
         i = 0
+        offset = 0
         while i < len(lines):
             raw = lines[i]
 
@@ -1987,26 +2049,29 @@ class BuildManager(QObject):
                     seen.add(key)
                     errors.append({"file": f or current_file, "line": lnum, "message": msg})
 
-            i += 1
-
-        # Resolve the last ``l.<num>`` preceding each warning with one linear
-        # pass + binary search.  The previous code copied ``output[:pos]`` and
-        # rescanned it for *every* warning: O(warnings x log size).
-        line_refs = list(_RE_LATEX_LREF.finditer(output))
-        ref_starts = [ref.start() for ref in line_refs]
-        for m in _RE_LATEX_WARN.finditer(output):
-            msg = m.group(1).strip()
-            idx = bisect.bisect_right(ref_starts, m.start()) - 1
-            line_num = int(line_refs[idx].group(1)) if idx >= 0 else 0
+            # Warning e bad box appartengono al file attivo in *questo punto*
+            # del log, non all'ultimo file aperto alla fine della build.
             eff_file = current_file or main_file or fallback_file
-            key = (eff_file, line_num, msg[:120])
-            if key not in seen:
-                seen.add(key)
-                errors.append({
-                    "file": eff_file,
-                    "line": line_num,
-                    "message": f"Warning: {msg[:120]}",
-                })
+            for warn_re in (_RE_LATEX_WARN, _RE_LATEX_BOX):
+                for wm in warn_re.finditer(raw):
+                    if warn_re is _RE_LATEX_WARN:
+                        msg = wm.group(1).strip()
+                    else:
+                        msg = wm.group(0).strip()
+                    pos = offset + wm.start()
+                    idx = bisect.bisect_right(ref_starts, pos) - 1
+                    line_num = int(line_refs[idx].group(1)) if idx >= 0 else 0
+                    key = (eff_file, line_num, msg[:120])
+                    if key not in seen:
+                        seen.add(key)
+                        errors.append({
+                            "file": eff_file,
+                            "line": line_num,
+                            "message": f"Warning: {msg[:120]}",
+                        })
+
+            offset += len(raw) + 1
+            i += 1
 
         return errors
 

@@ -328,8 +328,34 @@ class TestLatexBuildContext(unittest.TestCase):
             output_dir = str(kwargs["output_dir"])
             self.assertTrue(output_dir.startswith(str(Path(runtime) / "notepadpq-latex")))
             self.assertIn(str(root)[1:], output_dir)  # mirrors project path under tmpfs
-            self.assertIn("cp -f", kwargs["post_hook"])
-            self.assertIn(str(root), kwargs["post_hook"])
+            # La copia non è più un comando shell fragile dentro l'hook.
+            self.assertNotIn("cp -f", kwargs["post_hook"])
+            ramdisk_dir, final_dir, stem, _context = bm._ramdisk_pending["ram-test"]
+            self.assertEqual(Path(final_dir), root)
+            self.assertEqual(stem, "main")
+
+            ramdisk_dir.mkdir(parents=True, exist_ok=True)
+            (ramdisk_dir / "main.pdf").write_bytes(b"%PDF-1.7")
+            self.assertTrue(bm._finalize_ramdisk_output("ram-test"))
+            self.assertTrue((root / "main.pdf").is_file())
+
+    def test_second_build_is_rejected_while_one_is_running(self):
+        from core.build_manager import BuildManager
+        bm = BuildManager()
+        bm._do_run = mock.Mock(return_value=True)
+        bm.is_running = mock.Mock(return_value=True)
+
+        class FakeEditor:
+            file_path = Path("/tmp/main.tex")
+
+            def is_modified(self):
+                return False
+
+            def get_content(self):
+                return ""
+
+        self.assertFalse(bm.run("build", FakeEditor(), run_id="other"))
+        bm._do_run.assert_not_called()
 
     def test_ramdisk_unavailable_falls_back_to_normal_directory(self):
         from core.build_manager import BuildManager
@@ -427,6 +453,32 @@ l.42 \badcommand
         if errors:
             self.assertIn("doc.tex", errors[0]["file"])
             self.assertEqual(errors[0]["line"], 15)
+
+    def test_parse_latex_warning_uses_file_active_at_that_point(self):
+        output = (
+            "(/tmp/main.tex\n"
+            "(/tmp/chapters/one.tex\n"
+            "l.8\n"
+            "LaTeX Warning: Reference `foo' on input line 8.\n"
+            ")\n"
+            "Overfull \\hbox (12.0pt too wide) in paragraph at lines 5--6\n"
+            ")"
+        )
+        errors = self.bm._parse_latex_log(output)
+
+        warnings = [e for e in errors if e["message"].startswith("Warning:")]
+        self.assertTrue(warnings)
+        by_message = {e["message"]: e for e in warnings}
+        self.assertEqual(by_message[
+            "Warning: Reference `foo' on input line 8."]["file"],
+            "/tmp/chapters/one.tex")
+        self.assertTrue(any("Overfull" in e["message"] for e in warnings))
+
+    def test_parse_latex_modern_windows_drive_path(self):
+        output = r"C:\proj\doc.tex:15: Undefined control sequence."
+        errors = self.bm._parse_latex_log(output)
+        self.assertEqual(errors[0]["file"], r"C:\proj\doc.tex")
+        self.assertEqual(errors[0]["line"], 15)
 
     def test_parse_nested_latex_error_uses_included_file(self):
         output = """(/tmp/main.tex

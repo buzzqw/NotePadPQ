@@ -3898,10 +3898,9 @@ def _tex_pdf_path(editor):
                 profile = manager.get_profiles().get(profile_name, {}) if profile_name else {}
             output_ref = (profile.get("output_directory")
                           or profile.get("output_dir"))
-            if profile.get("ramdisk"):
-                ramdisk_dir = manager._ramdisk_build_dir(context.root)
-                if ramdisk_dir and (ramdisk_dir / f"{context.root.stem}.pdf").exists():
-                    output_ref = str(ramdisk_dir)
+            # Il PDF definitivo è sempre nella cartella di output: la copia
+            # dal RAM disk avviene prima di build_done. Preferire il tmpfs
+            # faceva puntare la preview a un file che sparisce al logout.
             if output_ref:
                 context = LatexProjectContext(p, text, output_ref)
         except Exception:

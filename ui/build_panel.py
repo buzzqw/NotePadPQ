@@ -288,6 +288,7 @@ class BuildPanel(QWidget):
         self._running_workers: dict[str, bool] = {}
         self._build_errors: list[dict] = []
         self._checker_errors: list[dict] = []
+        self._last_build_root = None
         self._bound_checker = None
         self._bound_editor = None
         self._bound_language_handler = None
@@ -767,10 +768,11 @@ class BuildPanel(QWidget):
         run_cmd     = profile.get("run",     "")
         build_cmd   = profile.get("build",   "")
         has_pipeline = bool(profile.get("pipeline"))
+        running = bool(self._running_workers) or self._bm.is_running()
 
-        self._btn_compile.setEnabled(bool(compile_cmd) or has_pipeline)
-        self._btn_run.setEnabled(    bool(run_cmd)     or has_pipeline)
-        self._btn_build.setEnabled(  bool(build_cmd)   or has_pipeline)
+        self._btn_compile.setEnabled(not running and (bool(compile_cmd) or has_pipeline))
+        self._btn_run.setEnabled(    not running and (bool(run_cmd) or has_pipeline))
+        self._btn_build.setEnabled(  not running and (bool(build_cmd) or has_pipeline))
 
         self._btn_compile.setToolTip(compile_cmd or "(pipeline)")
         self._btn_run.setToolTip(    run_cmd     or "(pipeline)")
@@ -894,6 +896,11 @@ class BuildPanel(QWidget):
         )
 
         build_context = self._bm.get_build_context(run_id)
+        if build_context is not None:
+            root = getattr(build_context, "root", None)
+            if root is not None:
+                from pathlib import Path
+                self._last_build_root = Path(root)
         if success:
             # Gli errori del build precedente non devono sopravvivere a una build riuscita.
             self._build_errors = []
@@ -1125,8 +1132,15 @@ class BuildPanel(QWidget):
         if file_ref:
             from pathlib import Path
             p = Path(file_ref)
-            if not p.is_absolute() and getattr(editor, "file_path", None):
-                p = editor.file_path.parent / p
+            if not p.is_absolute():
+                # Il log usa percorsi relativi alla root della build, non alla
+                # directory del tab attivo (che può essere un capitolo).
+                base = (Path(self._last_build_root).parent
+                        if self._last_build_root else None)
+                if base is None and getattr(editor, "file_path", None):
+                    base = editor.file_path.parent
+                if base is not None:
+                    p = base / p
             if p.exists() and (
                 not editor.file_path or p.resolve() != editor.file_path.resolve()
             ):

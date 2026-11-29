@@ -114,6 +114,29 @@ class AutocompletePopupTest(unittest.TestCase):
         self.editor.SCN_CHARADDED.emit(ord("g"))
         self.assertIsNone(self._last_show())
 
+    def test_no_completion_inside_comments_or_verbatim(self):
+        from PyQt6.Qsci import QsciScintilla
+
+        self.editor.setText("% commento")
+        self.editor.setCursorPosition(0, len(self.editor.text(0)))
+        self.editor.SendScintilla(QsciScintilla.SCI_COLOURISE, 0, -1)
+        self.assertTrue(self.manager._completion_blocked())
+        self.events.clear()
+        self.editor.SCN_CHARADDED.emit(ord("o"))
+        self.assertIsNone(self._last_show())
+
+        self.editor.setText("\\begin{verbatim}\ncodice")
+        self.editor.setCursorPosition(1, 6)
+        self.editor.SendScintilla(QsciScintilla.SCI_COLOURISE, 0, -1)
+        self.assertTrue(self.manager._completion_blocked())
+
+    def test_no_completion_in_read_only_editor(self):
+        self.editor.setText("pri")
+        self.editor.setCursorPosition(0, 3)
+        self.editor.setReadOnly(True)
+        self.assertTrue(self.manager._completion_blocked())
+        self.editor.setReadOnly(False)
+
     def test_manual_completion_works_with_empty_prefix(self):
         self.editor.setText("")
         self.editor.setCursorPosition(0, 0)
@@ -155,6 +178,24 @@ class AutocompletePopupTest(unittest.TestCase):
         self.manager._on_custom_user_list_selection(30, r"\section{}")
         self.assertEqual(self.editor.text(), r"\section{}")
         self.assertEqual(self.editor.getCursorPosition(), (0, 9))
+
+    def test_label_selection_replaces_last_token_and_closes_brace(self):
+        self.editor.setText(r"\ref{sec:a, sec:r")
+        self.editor.setCursorPosition(0, len(self.editor.text(0)))
+        self.editor._on_user_list_selection(5, "sec:results")
+        self.assertEqual(self.editor.text(), r"\ref{sec:a, sec:results}")
+
+    def test_citation_selection_preserves_previous_keys(self):
+        self.editor.setText(r"\cite{alpha, be")
+        self.editor.setCursorPosition(0, len(self.editor.text(0)))
+        self.editor._on_user_list_selection(2, "beta  [Author 2024]")
+        self.assertEqual(self.editor.text(), r"\cite{alpha, beta}")
+
+    def test_hyperref_label_closes_bracket_not_brace(self):
+        self.editor.setText(r"\hyperref[lab")
+        self.editor.setCursorPosition(0, len(self.editor.text(0)))
+        self.editor._on_user_list_selection(5, "label")
+        self.assertEqual(self.editor.text(), r"\hyperref[label]")
 
     def test_option_selection_preserves_previous_options(self):
         self.editor.setText(r"\includegraphics[width=, mo")

@@ -56,7 +56,9 @@ def split_bibtex_items(text: str) -> list[str]:
             continue
         if char == "\\":
             escaped = True
-        elif char == '"':
+        elif char == '"' and depth == 0:
+            # Le virgolette dentro {…} sono testo, non delimitatori di stringa
+            # (es. title={The 5" disk}).
             quoted = not quoted
         elif not quoted and char in "{(":
             depth += 1
@@ -74,9 +76,18 @@ def find_bibtex_entry_end(
     opening_index: int,
     opening: str,
 ) -> int | None:
-    """Return the matching closing delimiter for a BibTeX entry."""
+    """Return the matching closing delimiter for a BibTeX entry.
+
+    Le virgolette dentro un valore racchiuso tra graffe fanno parte del testo
+    (``title={The 5" disk}``): vanno considerate solo al livello esterno
+    dell'entry, altrimenti un apostrofo/accento sbilancia il conteggio e
+    l'intera voce viene scartata. Anche la ``)`` di un entry parentesizzata
+    non deve chiudere se si trova dentro graffe.
+    """
     closing = "}" if opening == "{" else ")"
     depth = 0
+    brace_depth = 0
+    quote_depth = 1 if opening == "{" else 0
     quoted = False
     escaped = False
     for index in range(opening_index, len(text)):
@@ -86,14 +97,22 @@ def find_bibtex_entry_end(
             continue
         if char == "\\":
             escaped = True
-        elif char == '"':
+        elif char == '"' and brace_depth <= quote_depth:
             quoted = not quoted
-        elif not quoted and char == opening:
-            depth += 1
-        elif not quoted and char == closing:
-            depth -= 1
-            if depth == 0:
-                return index
+        elif not quoted:
+            if char == "{":
+                brace_depth += 1
+            elif char == "}":
+                brace_depth = max(0, brace_depth - 1)
+            if char == opening:
+                depth += 1
+            elif char == closing:
+                # Per un entry fra graffe il conteggio segue tutte le graffe;
+                # per uno fra parentesi la ")" dentro {…} non chiude l'entry.
+                if opening == "{" or brace_depth == 0:
+                    depth -= 1
+                    if depth == 0:
+                        return index
     return None
 
 

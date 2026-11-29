@@ -89,7 +89,9 @@ STANDARD_ENVIRONMENTS: list[str] = sorted([
     # matematica
     "equation", "equation*", "align", "align*", "alignat", "alignat*",
     "gather", "gather*", "multline", "multline*", "split", "cases",
-    "flalign", "flalign*", "subequations",
+    "cases*", "dcases", "flalign", "flalign*", "subequations",
+    "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix",
+    "smallmatrix", "aligned", "alignedat", "gathered", "multlined",
     "math", "displaymath", "array",
     # figure e tabelle
     "figure", "figure*", "table", "table*",
@@ -1275,9 +1277,11 @@ class LaTeXSupport:
         env = m.group(1)
         LaTeXSupport.track_env_usage(env)
 
-        # Sincronizza \end{env} corrispondente se diverso
-        LaTeXSupport._sync_end_environment(editor, env, line)
-
+        # NON sincronizzare automaticamente il \end successivo: il conteggio
+        # parte dalla riga del \begin e in un documento annidato (es. un nuovo
+        # itemize dentro document) il primo depth-0 è \end{document}, che
+        # verrebbe rinominato. La rinomina reale è gestita dal tracking del
+        # cursore (vedi _on_cursor_env_rename/_commit_env_rename).
         extra_args = ENV_MANDATORY_ARGS.get(env)
         if not extra_args:
             return
@@ -1443,6 +1447,10 @@ class LaTeXSupport:
         files = LaTeXSupport.collect_project_files(root)
         if not files:
             return [(current, text)]
+        # Anche se la root non lo include (o il file è nuovo), il buffer
+        # corrente deve contribuire a label/ref con il suo testo non salvato.
+        if not any(path.resolve() == current for path in files):
+            files = [current, *files]
         sources: list[tuple[Path | None, str]] = []
         for path in files:
             try:

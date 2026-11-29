@@ -168,10 +168,11 @@ def _source_texts(
         pass
 
     paths = collect_included_files(root, max_depth=max_depth)
-    if not paths and root != current and current.is_file():
-        paths = [current]
-    elif not paths and (current.is_file() or content is not None):
-        paths = [current]
+    # Il file corrente può non essere (ancora) incluso nella root, oppure
+    # contenere modifiche non salvate: va sempre analizzato per primo.
+    if current.is_file() or content is not None:
+        if not any(path.resolve() == current for path in paths):
+            paths = [current, *paths]
 
     sources: list[tuple[Path, str]] = []
     for path in paths:
@@ -305,6 +306,7 @@ def analyze_latex_project(
     assets: list[LatexInclude] = []
     bibliography_files: set[Path] = set()
     sections: list[LatexSection] = []
+    nocite_all = False
 
     for path, text in sources:
         for kind, title, line in extract_sections(text):
@@ -330,7 +332,10 @@ def analyze_latex_project(
             (definitions if item.kind == "label" else references).append(item)
 
         for occurrence in extract_latex_citation_occurrences(text):
-            if occurrence["key"] == "*":  # ``\nocite{*}`` is not a key.
+            if occurrence["key"] == "*":
+                # ``\nocite{*}`` cita l'intera bibliografia: nessuna voce
+                # può essere considerata "non citata".
+                nocite_all = True
                 continue
             location = LatexLocation(
                 path, occurrence["line"] + 1, occurrence["column"],
@@ -363,7 +368,10 @@ def analyze_latex_project(
         bibliography_keys.update(_BIBITEM_RE.findall(strip_latex_comments(text)))
     undefined_citations = [item for item in citations if bibliography_keys and item.key not in bibliography_keys]
     cited_keys = {item.key for item in citations}
-    unused_citations = tuple(sorted(bibliography_keys - cited_keys)) if bibliography_keys else ()
+    unused_citations = (
+        tuple(sorted(bibliography_keys - cited_keys))
+        if bibliography_keys and not nocite_all else ()
+    )
 
     return LatexReferencesAnalysis(
         root, tuple(path for path, _ in sources), tuple(definitions), tuple(references),

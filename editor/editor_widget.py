@@ -45,6 +45,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import QApplication, QListWidget, QMenu, QWidget
 
 from core.diagnostics import operation, profile_operation
+from editor.text_access import text_before_cursor
 from core.latex_citations import (
     extract_latex_citation_occurrences as _extract_latex_citation_occurrences,
 )
@@ -610,9 +611,12 @@ class EditorWidget(QsciScintilla):
     # QScintilla's showUserList() can dereference a null QScreen on Qt/X11.
     # Completion clients use this Qt-only signal instead of the native signal.
     user_list_activated = pyqtSignal(int, str)
-    # L'utente ha chiuso esplicitamente il completamento (Esc, frecce, click,
-    # timeout): le risposte asincrone ancora in volo non devono riaprirlo.
+    # L'utente ha chiuso esplicitamente il completamento (Esc, frecce, click):
+    # le risposte asincrone ancora in volo non devono riaprirlo.
     user_list_dismissed = pyqtSignal()
+    # La lista è stata chiusa per qualunque motivo (anche timeout/focus/scroll):
+    # annulla sempre le richieste in volo, senza spegnere i suggerimenti.
+    user_list_closed = pyqtSignal()
     paste_clipboard_image_requested = pyqtSignal()  # incolla immagine clipboard come LaTeX
     latex_image_drop_requested = pyqtSignal(object)  # file immagine trascinato su LaTeX
     markdown_image_drop_requested = pyqtSignal(object)  # file immagine trascinato su Markdown
@@ -704,9 +708,6 @@ class EditorWidget(QsciScintilla):
         self._hover_render_gen: int = 0
         self.textChanged.connect(self._on_spell_text_changed)
         self.textChanged.connect(self._on_document_changed)
-        # Undo/redo, paste, replace-all e altre modifiche programmatiche non
-        # emettono SCN_CHARADDED: la lista di completamento va chiusa anche qui.
-        self.textChanged.connect(self._on_text_changed_completion)
         self.verticalScrollBar().valueChanged.connect(
             lambda _value: self._spell_timer.start() if self._spell_checker else None
         )
@@ -735,6 +736,10 @@ class EditorWidget(QsciScintilla):
         self._user_list_timer.timeout.connect(self._on_user_list_timeout)
         self._user_list_anchor_line: int = -1
         self._user_list_text_key: str = ""
+        self._user_list_showing: bool = False
+        # Undo/redo, paste, replace-all e altre modifiche programmatiche non
+        # emettono SCN_CHARADDED: la lista di completamento va chiusa anche qui.
+        self.textChanged.connect(self._on_text_changed_completion)
         app = QApplication.instance()
         if app is not None:
             app.focusChanged.connect(self._on_app_focus_changed)
@@ -2514,18 +2519,25 @@ class EditorWidget(QsciScintilla):
                 popup.deleteLater()
                 self._user_list_popup = None
                 return
-            popup.move(global_pos)
-            popup.show()
-            popup.setFocus(Qt.FocusReason.PopupFocusReason)
-            line, col = self.getCursorPosition()
-            self._user_list_anchor_line = line
-            self._user_list_text_key = self.text(line)[:col]
-            self._user_list_timer.start()
+            self._user_list_showing = True
+            try:
+                popup.move(global_pos)
+                popup.show()
+                popup.setFocus(Qt.FocusReason.PopupFocusReason)
+                line, col = self.getCursorPosition()
+                self._user_list_anchor_line = line
+                self._user_list_text_key = text_before_cursor(
+                    self, line, col
+                )
+                self._user_list_timer.start()
+            finally:
+                self._user_list_showing = False
         except (RuntimeError, TypeError, ValueError):
             popup.deleteLater()
             self._user_list_popup = None
             self._user_list_timer.stop()
             self._user_list_text_key = ""
+            self._user_list_showing = False
 
     def _activate_user_list_item(self, list_id: int, text: str) -> None:
         if self._user_list_popup is None:
@@ -2573,11 +2585,15 @@ class EditorWidget(QsciScintilla):
         if popup is not None and watched is popup:
             if event.type() in (QEvent.Type.Hide, QEvent.Type.Close):
                 # Chiusura non richiesta da noi (click fuori, cambio finestra):
-                # equivale a un dismiss e deve invalidare le risposte in volo.
-                if self._user_list_popup is popup:
+                # annulla le risposte in volo ma non spegne i suggerimenti,
+                # così Alt-Tab e ritorno non disattivano la parola corrente.
+                if (not self._user_list_showing
+                        and self._user_list_popup is popup):
                     self._clear_user_list_popup(popup)
-                    self.user_list_dismissed.emit()
+                    self.user_list_closed.emit()
                 return False
+            if event.type() == QEvent.Type.Wheel:
+                self._user_list_timer.start()
             if event.type() == QEvent.Type.KeyPress:
                 if event.key() in (
                     Qt.Key.Key_Return,
@@ -2626,8 +2642,11 @@ class EditorWidget(QsciScintilla):
         """
         was_open = self._user_list_popup is not None
         self._hide_user_list_popup()
-        if was_open and suppress:
-            self.user_list_dismissed.emit()
+        if was_open:
+            # Annulla sempre le richieste in volo (timer LSP, risposte).
+            self.user_list_closed.emit()
+            if suppress:
+                self.user_list_dismissed.emit()
 
     def _on_user_list_timeout(self) -> None:
         self._dismiss_user_list_popup(suppress=False)
@@ -2651,22 +2670,28 @@ class EditorWidget(QsciScintilla):
             return
         try:
             line, col = self.getCursorPosition()
-            current = self.text(line)[:col]
+            current = text_before_cursor(self, line, col)
         except (RuntimeError, AttributeError):
             current = ""
         if current != self._user_list_text_key:
-            self._hide_user_list_popup()
+            self._dismiss_user_list_popup(suppress=False)
 
     def _hide_user_list_popup(self) -> None:
-        self._user_list_timer.stop()
+        try:
+            self._user_list_timer.stop()
+        except RuntimeError:
+            pass
         self._user_list_anchor_line = -1
         self._user_list_text_key = ""
         popup = self._user_list_popup
         if popup is not None:
             self._user_list_popup = None
             self._user_list_id = 0
-            popup.close()
-            popup.deleteLater()
+            try:
+                popup.close()
+                popup.deleteLater()
+            except RuntimeError:
+                pass
 
     def mousePressEvent(self, event) -> None:
         """Un click nell'editor chiude sempre i popup di hover e completamento."""
@@ -2707,6 +2732,10 @@ class EditorWidget(QsciScintilla):
 
     def _on_app_focus_changed(self, _old, now) -> None:
         """Chiude il completamento quando il focus va fuori da editor e lista."""
+        if self._user_list_showing:
+            # Durante show()/setFocus() alcuni WM emettono focusChanged(None)
+            # o lo consegnano prima che il popup abbia il focus: non chiudere.
+            return
         popup = self._user_list_popup
         if popup is None:
             return
@@ -3572,14 +3601,24 @@ class EditorWidget(QsciScintilla):
         self.setCursorPosition(line, col + len(text))
 
     def _insert_replacing_partial_and_close_brace(self, key: str) -> None:
-        """Come _insert_replacing_partial ma usa { come delimitatore e chiude con }."""
+        """Sostituisce l'ultimo token fra graffe e chiude con ``}``.
+
+        Per le citazioni multiple ``\\cite{alpha, be`` sostituisce solo ``be``
+        e conserva ``alpha, ``.
+        """
         line, col = self.getCursorPosition()
         line_text = self.text(line)
         text_before = line_text[:col]
         brace_pos = text_before.rfind('{')
-        partial = text_before[brace_pos + 1:] if brace_pos >= 0 else ""
-        if partial:
-            self.setSelection(line, col - len(partial), line, col)
+        token_start = brace_pos + 1 if brace_pos >= 0 else col
+        if brace_pos >= 0:
+            comma = text_before.rfind(",", brace_pos + 1)
+            if comma >= 0:
+                token_start = comma + 1
+        while token_start < col and text_before[token_start].isspace():
+            token_start += 1
+        if token_start < col:
+            self.setSelection(line, token_start, line, col)
             self.removeSelectedText()
             line, col = self.getCursorPosition()
         self.insert(key)
@@ -3593,20 +3632,43 @@ class EditorWidget(QsciScintilla):
             self.setCursorPosition(line, new_col + 1)
 
     def _insert_and_close_brace(self, key: str) -> None:
-        """Inserisce key alla posizione cursore, sposta il cursore dopo key
-        e aggiunge } se non già presente (robustezza per testo digitato manualmente)."""
+        """Sostituisce l'ultimo token e chiude con il delimitatore giusto.
+
+        Gestisce sia ``\\ref{``/``\\cite{`` sia ``\\hyperref[`` (chiusura
+        ``]``), e sostituisce solo l'elemento dopo l'ultima virgola, così
+        ``\\ref{a, b`` non perde ``a`` completando ``b``.
+        """
         line, col = self.getCursorPosition()
+        line_text = self.text(line)
+        text_before = line_text[:col]
+        brace_pos = text_before.rfind("{")
+        bracket_pos = text_before.rfind("[")
+        if bracket_pos > brace_pos:
+            closer, open_pos = "]", bracket_pos
+        else:
+            closer, open_pos = "}", brace_pos
+        token_start = open_pos + 1 if open_pos >= 0 else col
+        if open_pos >= 0:
+            comma = text_before.rfind(",", open_pos + 1)
+            if comma >= 0:
+                token_start = comma + 1
+        while token_start < col and text_before[token_start].isspace():
+            token_start += 1
+        if token_start < col:
+            self.setSelection(line, token_start, line, col)
+            self.removeSelectedText()
+            line, col = self.getCursorPosition()
         self.insert(key)
         # insert() non sposta il cursore → calcoliamo la nuova posizione
-        line_text = self.text(line)
         new_col = col + len(key)
-        if new_col < len(line_text) and line_text[new_col] == "}":
-            # } già presente (inserita automaticamente) — salta oltre
+        line_text = self.text(line)
+        if new_col < len(line_text) and line_text[new_col] == closer:
+            # delimitatore già presente (inserito automaticamente) — salta oltre
             self.setCursorPosition(line, new_col + 1)
         else:
-            # } assente (testo scritto manualmente) — la aggiungiamo
+            # delimitatore assente (testo scritto manualmente) — lo aggiungiamo
             self.setCursorPosition(line, new_col)
-            self.insert("}")
+            self.insert(closer)
             self.setCursorPosition(line, new_col + 1)
 
     # ── Tooltip Immagini (Hover) ──────────────────────────────────────────────

@@ -162,7 +162,14 @@ class LatexProjectDashboardDialog(QDialog):
             ", ".join(auxiliary) if auxiliary else "Nessuno rilevato"
         )
         self._labels["toolchain"].setText("Verifica in corso…")
-        if self._toolchain_worker is None or not self._toolchain_worker.isRunning():
+        worker = self._toolchain_worker
+        try:
+            running = worker is not None and worker.isRunning()
+        except RuntimeError:
+            running = False
+            worker = None
+            self._toolchain_worker = None
+        if not running:
             self._toolchain_worker = _DashboardToolchainWorker(context.current_file)
             self._toolchain_worker.completed.connect(self._show_toolchain)
             self._toolchain_worker.finished.connect(
@@ -191,13 +198,18 @@ class LatexProjectDashboardDialog(QDialog):
                 except (RuntimeError, TypeError):
                     pass
             self._analysis_worker = None
-        if self._toolchain_worker is not None:
-            try:
-                if self._toolchain_worker.isRunning():
-                    self._toolchain_worker.wait()
-            except RuntimeError:
-                # Il wrapper C++ è già stato eliminato da deleteLater.
-                pass
+        worker = self._toolchain_worker
+        if worker is not None:
+            # Stesso criterio dell'analisi: niente wait() bloccante, il
+            # worker termina in background.
+            for signal, slot in (
+                    (worker.completed, self._show_toolchain),
+                    (worker.finished, self._toolchain_worker_finished)):
+                try:
+                    signal.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
+            self._toolchain_worker = None
         super().closeEvent(event)
 
 

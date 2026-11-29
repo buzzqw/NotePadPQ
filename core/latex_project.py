@@ -26,14 +26,19 @@ _ROOT_MARKER_RE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 _DOCUMENTCLASS_RE = re.compile(r"\\documentclass(?:\s*\[[^]]*\])?\s*\{", re.IGNORECASE)
+# \documentclass[../main.tex]{subfiles}: il vero root è il main indicato.
+_SUBFILES_ROOT_RE = re.compile(
+    r"\\documentclass\s*\[\s*([^,\]]+?)\s*(?:,[^\]]*)?\]\s*\{\s*subfiles\s*\}",
+    re.IGNORECASE,
+)
 _LATEXMK_ROOT_RE = re.compile(
     r"(?:root_filename|default_files)\s*=\s*(?:\(\s*)?['\"]([^'\"(),\s]+)",
     re.IGNORECASE,
 )
 _INCLUDE_INPUT_RE = re.compile(
     r'\\(?:input|include|subfile)\*?\s*\{([^}]+)\}'
-    r'|\\(?:import|subimport|includefrom|subinputfrom)\*?\s*'
-    r'\{([^}]*)\}\s*\{([^}]+)\}'
+    r'|\\(?:import|subimport|includefrom|subincludefrom|inputfrom|subinputfrom)'
+    r'\*?\s*\{([^}]*)\}\s*\{([^}]+)\}'
 )
 
 _MAX_CACHE_SIZE = 128  # legacy item guard; byte budget is the real limit
@@ -311,30 +316,49 @@ def _is_document_root(path: Path) -> bool:
     return bool(_DOCUMENTCLASS_RE.search(stripped))
 
 
-def _scan_root(start_dir: Path) -> Path | None:
-    """Ultima spiaggia di ``resolve_project_root``: cerca tra gli antenati un
-    file con ``\\documentclass``, leggendo e parsando ogni ``.tex`` trovato.
+def _scan_root(current_file: Path) -> Path | None:
+    """Ultima spiaggia di ``resolve_project_root``.
 
-    È l'unico ramo di ``resolve_project_root`` che tocca il disco per file
-    diversi da quello corrente, quindi è anche il più costoso — e viene
-    invocato a ogni trigger del popup ambienti/pacchetti (praticamente a
-    ogni parola scritta dopo ``\\`` in un file LaTeX).
+    Un ``.tex`` con ``\\documentclass`` nella stessa directory del file è un
+    candidato diretto. Nei directory antenate, invece, viene accettato solo
+    se il suo albero di ``\\input``/``\\include`` contiene davvero il file
+    corrente: senza questo vincolo un documento autonomo finiva agganciato a
+    un progetto estraneo che condivideva un antenato (es. ``/tmp``).
     """
+    current = _resolved(current_file)
+    start_dir = current.parent
     for directory in _ancestor_directories_bounded(start_dir):
         candidates = sorted(
-            (path for extension in _TEX_EXTENSIONS for path in directory.glob(f"*{extension}")),
+            (path for extension in _TEX_EXTENSIONS
+             for path in directory.glob(f"*{extension}")),
             key=lambda path: path.name.lower(),
         )
-        for candidate in candidates:
-            if _is_document_root(candidate):
+        roots = [candidate for candidate in candidates
+                 if _is_document_root(candidate)]
+        if not roots:
+            continue
+        if directory == start_dir:
+            return roots[0].resolve()
+        for candidate in roots:
+            try:
+                included = collect_included_files(candidate)
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if any(path.resolve() == current for path in included):
                 return candidate.resolve()
     return None
 
 
-def _find_root_by_scanning(start_dir: Path) -> Path | None:
-    """Cached per starting directory: il progetto non cambia tra un tasto e
-    l'altro, ma il ramo è costoso, quindi va memoizzato fino a invalidazione."""
-    return _DEFAULT_SOURCE_CACHE.root_fallback(start_dir, lambda: _scan_root(start_dir))
+def _find_root_by_scanning(current_file: Path) -> Path | None:
+    """Memoizza il fallback per file corrente, non per sola directory.
+
+    Due file nella stessa cartella possono appartenere a progetti diversi a
+    seconda di quale root li include; la chiave deve quindi essere il file.
+    """
+    current = _resolved(current_file)
+    return _DEFAULT_SOURCE_CACHE.root_fallback(
+        current, lambda: _scan_root(current)
+    )
 
 
 def resolve_project_root(current_file: str | Path, content: str | None = None) -> Path:
@@ -388,12 +412,6 @@ def resolve_project_root(current_file: str | Path, content: str | None = None) -
                 return candidate.resolve()
         break
 
-    for directory in _ancestor_directories_bounded(current.parent):
-        for extension in _TEX_EXTENSIONS:
-            main = directory / f"main{extension}"
-            if main.is_file():
-                return main.resolve()
-
     if content is None:
         try:
             stripped_source = read_cached_text_stripped(current)
@@ -402,10 +420,26 @@ def resolve_project_root(current_file: str | Path, content: str | None = None) -
     else:
         stripped_source = strip_latex_comments(source)
 
+    # Un sottofile subfiles non è la radice: il suo \documentclass punta al
+    # main vero e proprio, che va usato per l'analisi del progetto.
+    subfiles = _SUBFILES_ROOT_RE.search(stripped_source)
+    if subfiles:
+        candidate = _tex_candidate(current.parent, subfiles.group(1).strip())
+        if candidate.is_file():
+            return candidate.resolve()
+
+    # Prima il documento corrente: un file autonomo non deve essere agganciato
+    # a un main.tex antenato che con esso non ha nulla a che vedere.
     if _DOCUMENTCLASS_RE.search(stripped_source):
         return current
 
-    found = _find_root_by_scanning(current.parent)
+    for directory in _ancestor_directories_bounded(current.parent):
+        for extension in _TEX_EXTENSIONS:
+            main = directory / f"main{extension}"
+            if main.is_file():
+                return main.resolve()
+
+    found = _find_root_by_scanning(current)
     if found is not None:
         return found
 

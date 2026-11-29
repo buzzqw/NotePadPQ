@@ -1036,7 +1036,8 @@ class BuildManager(QObject):
 
         ramdisk_copy_cmd = ""
         if latex_context:
-            output_ref = profile.get("output_directory", profile.get("output_dir"))
+            output_ref = (profile.get("output_directory")
+                          or profile.get("output_dir"))
             if profile.get("ramdisk"):
                 final_dir = get_output_directory(latex_context.root, output_ref)
                 ramdisk_dir = self._ramdisk_build_dir(latex_context.root)

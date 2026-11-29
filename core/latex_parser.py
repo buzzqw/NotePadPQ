@@ -455,21 +455,27 @@ def scan_annotations(
             continue
 
         if citations and _is_citation_command(name):
+            # \cites / \parencites / \textcites accettano più gruppi
+            # opzionali+obbligatori: senza il ciclo si perdeva ogni chiave
+            # tranne la prima, falsando le citazioni del progetto.
+            plural = name.endswith("s") and _is_citation_command(name[:-1])
             cursor = index
             if cursor < length and text[cursor] == "*":
                 cursor += 1
-            for _ in range(2):
+            while True:
+                for _ in range(2):
+                    cursor = _skip_latex_space(text, cursor)
+                    if cursor >= length or text[cursor] != "[":
+                        break
+                    optional = read_latex_group(text, cursor, "[")
+                    if optional is None:
+                        cursor = length
+                        break
+                    cursor = optional[1] + 1
                 cursor = _skip_latex_space(text, cursor)
-                if cursor >= length or text[cursor] != "[":
+                group = read_latex_group(text, cursor)
+                if group is None:
                     break
-                optional = read_latex_group(text, cursor, "[")
-                if optional is None:
-                    cursor = length
-                    break
-                cursor = optional[1] + 1
-            cursor = _skip_latex_space(text, cursor)
-            group = read_latex_group(text, cursor)
-            if group is not None:
                 content_start, content_end = group
                 part_start = content_start
                 for position in range(content_start, content_end + 1):
@@ -506,6 +512,9 @@ def scan_annotations(
                     part_start = position + 1
                 if group[1] + 1 > skip_until:
                     skip_until = group[1] + 1
+                if not plural:
+                    break
+                cursor = group[1] + 1
             continue
 
         if not tokens:

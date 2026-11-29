@@ -6052,6 +6052,15 @@ class MainWindow(QMainWindow):
 
     def _mc_clear(self) -> None:
         ed = self._current_editor()
+        # L'azione ha lo shortcut finestra "Escape": se il popup di
+        # completamento è aperto deve chiudere quello, non i multi-cursori
+        # (altrimenti Esc non raggiunge mai l'editor su alcuni WM).
+        popup = getattr(ed, "_user_list_popup", None)
+        if popup is not None:
+            dismiss = getattr(ed, "_dismiss_user_list_popup", None)
+            if callable(dismiss):
+                dismiss()
+            return
         mc = getattr(ed, "_multicursor", None)
         if mc:
             mc.clear_extra_cursors()

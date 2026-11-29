@@ -20,6 +20,32 @@ from ui.latex_project_dashboard import _DashboardAnalysisWorker
 
 
 class TestLatexProject(unittest.TestCase):
+    def test_subfiles_documentclass_resolves_main_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            project = Path(temp)
+            main = project / "main.tex"
+            chapter = project / "chapters" / "one.tex"
+            chapter.parent.mkdir()
+            main.write_text("\\documentclass{article}")
+            chapter.write_text(
+                "\\documentclass[../main.tex]{subfiles}\n"
+                "\\begin{document}\\section{One}\\end{document}\n"
+            )
+
+            self.assertEqual(resolve_project_root(chapter), main.resolve())
+
+    def test_root_fallback_ignores_unrelated_ancestor_documents(self):
+        with tempfile.TemporaryDirectory() as temp, \
+                tempfile.TemporaryDirectory(dir=temp) as sub:
+            project = Path(temp)
+            working = Path(sub)
+            unrelated = project / "other.tex"
+            current = working / "chapter.tex"
+            unrelated.write_text("\\documentclass{article}")
+            current.write_text("solo testo")
+
+            self.assertEqual(resolve_project_root(current), current.resolve())
+
     def test_root_marker_and_nested_includes(self):
         with tempfile.TemporaryDirectory() as temp:
             project = Path(temp)

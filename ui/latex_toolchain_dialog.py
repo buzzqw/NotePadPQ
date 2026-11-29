@@ -72,15 +72,31 @@ class LatexToolchainDialog(QDialog):
         layout.addLayout(buttons)
 
     def _refresh(self) -> None:
-        if self._worker is not None and self._worker.isRunning():
+        worker = self._worker
+        try:
+            running = worker is not None and worker.isRunning()
+        except RuntimeError:
+            running = False
+            worker = None
+            self._worker = None
+        if running:
             return
         context = str(self._project_file) if self._project_file else None
         self._refresh_button.setEnabled(False)
         self._summary.setText("Verifica strumenti in corso…")
         self._worker = _ToolchainWorker(None, context)
         self._worker.completed.connect(self._show_report)
-        self._worker.finished.connect(self._worker.deleteLater)
+        self._worker.finished.connect(self._on_worker_finished)
         self._worker.start()
+
+    def _on_worker_finished(self) -> None:
+        worker = self._worker
+        self._worker = None
+        if worker is not None:
+            try:
+                worker.deleteLater()
+            except RuntimeError:
+                pass
 
     def _show_report(self, report: dict[str, ToolInfo]) -> None:
         self._table.setRowCount(0)
@@ -108,8 +124,14 @@ class LatexToolchainDialog(QDialog):
         self._refresh_button.setEnabled(True)
 
     def closeEvent(self, event) -> None:
-        if self._worker is not None and self._worker.isRunning():
-            self._worker.wait()
+        # Non bloccare la UI: il worker è autonomo e verrà liberato quando
+        # termina. Un wait() qui poteva congelare la finestra per ~26 s.
+        worker = self._worker
+        if worker is not None:
+            try:
+                worker.completed.disconnect(self._show_report)
+            except (TypeError, RuntimeError):
+                pass
         super().closeEvent(event)
 
 

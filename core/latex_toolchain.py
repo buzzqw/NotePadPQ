@@ -87,6 +87,8 @@ def _probe_version(
     probe_environment["PATH"] = path_value
     version_args = () if name == "makeindex" else ("--version",)
     try:
+        # makeindex senza argomenti legge stdin e può bloccare fino al timeout
+        # quando l'app è avviata da un terminale.
         result = subprocess.run(
             [executable, *version_args],
             capture_output=True,
@@ -94,6 +96,7 @@ def _probe_version(
             timeout=timeout,
             check=False,
             env=probe_environment,
+            stdin=subprocess.DEVNULL,
         )
     except subprocess.TimeoutExpired:
         return ToolInfo(name, True, executable, None, _STATUS_TIMEOUT)

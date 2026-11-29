@@ -24,6 +24,24 @@ class BibtexParserTests(unittest.TestCase):
         self.assertEqual(find_bibtex_entry_end(text, opening, "("), len(text) - 1)
         self.assertIsNone(find_bibtex_entry_end(text[: -1], opening, "("))
 
+    def test_quotes_inside_braced_values_do_not_break_entries(self):
+        text = '@article{disk, title={The 5" disk}, year={2020}}'
+
+        self.assertEqual(find_bibtex_keys(text), ["disk"])
+        entries = parse_bibtex_entries(text)
+        self.assertEqual(entries["disk"]["title"], 'The 5" disk')
+        self.assertEqual(entries["disk"]["year"], "2020")
+
+    def test_parenthesized_entry_ignores_closing_paren_inside_braces(self):
+        text = "@article(paren, title={Smile ) here}, year={2020})"
+
+        self.assertEqual(
+            find_bibtex_entry_end(text, text.index("("), "("),
+            len(text) - 1,
+        )
+        entries = parse_bibtex_entries(text)
+        self.assertEqual(entries["paren"]["year"], "2020")
+
     def test_metadata_extracts_first_author_year_and_title(self):
         text = (
             "@article{doe2024,\n"

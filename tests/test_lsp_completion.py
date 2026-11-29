@@ -154,22 +154,24 @@ class LSPCompletionTest(unittest.TestCase):
         self.manager._on_char_added_for_lsp(ord(" "))
         self.assertFalse(self.manager._completion_suppressed)
 
-    def test_external_popup_close_cancels_completion(self):
+    def test_external_popup_close_cancels_pending_completion(self):
         self.editor.resize(600, 400)
         self.editor.show()
         self.app.processEvents()
+        self.manager._lsp_request_id = 42
         self.editor.showUserList(30, ["result"])
         self.app.processEvents()
         popup = self.editor._user_list_popup
         self.assertIsNotNone(popup)
 
         # Simula la chiusura automatica di un Qt.Popup (click fuori/finestra
-        # disattivata): il gestore non deve riaprire con risposte in volo.
+        # disattivata): niente risposte in volo, ma il token non è scartato.
         popup.close()
         self.app.processEvents()
 
         self.assertIsNone(self.editor._user_list_popup)
-        self.assertTrue(self.manager._completion_suppressed)
+        self.assertIsNone(self.manager._lsp_request_id)
+        self.assertFalse(self.manager._completion_suppressed)
 
     def test_dismissal_stays_suppressed_for_the_current_word(self):
         self.editor.setText("abc")

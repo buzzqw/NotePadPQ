@@ -103,6 +103,22 @@ class LatexSupportTest(unittest.TestCase):
         LaTeXSupport._handle_open_brace(brace_default)
         self.assertEqual(brace_default._text, r"\cmd{}")
 
+    def test_close_brace_does_not_rename_outer_end_document(self):
+        editor = EditorWidget()
+        editor.setText(
+            "\\begin{document}\n"
+            "\\begin{itemize}\n"
+            "\\item x\n"
+            "\\end{document}\n"
+        )
+        editor.setCursorPosition(1, len("\\begin{itemize}"))
+
+        LaTeXSupport._handle_close_brace(editor)
+
+        self.assertIn("\\end{document}", editor.text())
+        self.assertNotIn("\\end{itemize}", editor.text())
+        editor.deleteLater()
+
     def test_sync_end_environment_ignores_commented_begin_end(self):
         # _has_matching_end_below maschera i commenti con strip_latex_comments
         # prima di contare la profondità; _sync_end_environment non lo faceva,

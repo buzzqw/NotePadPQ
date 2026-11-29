@@ -956,7 +956,8 @@ class BuildPanel(QWidget):
                            if profile_name else {})
                 if not profile:
                     profile = self._bm.get_profiles().get(profile_name, {}) if profile_name else {}
-                plain_output_ref = profile.get("output_directory", profile.get("output_dir"))
+                plain_output_ref = (profile.get("output_directory")
+                                    or profile.get("output_dir"))
                 fallback = expected_pdf_path(context.root, plain_output_ref or None)
                 if fallback.exists():
                     return fallback
@@ -1668,7 +1669,8 @@ class BuildProfilesDialog(QDialog):
         self._run_edit.setText(    profile.get("run",     ""))
         self._build_edit.setText(  profile.get("build",   ""))
         self._output_dir_edit.setText(
-            str(profile.get("output_directory", profile.get("output_dir", "")))
+            str(profile.get("output_directory")
+                or profile.get("output_dir") or "")
         )
         self._ramdisk_check.setChecked(bool(profile.get("ramdisk", False)))
         backend = str(profile.get("bib_backend", "auto")).lower()

@@ -62,6 +62,7 @@ versiona.sh
 .claude
 CLAUDE.md
 tests/*
+!tests/test_completion_dismissal.py
 !tests/test_richtext_async.py
 !tests/test_tiling_view.py
 !tests/test_build_manager.py

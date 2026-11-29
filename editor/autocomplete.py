@@ -1010,6 +1010,7 @@ class AutoCompleteManager(QObject):
         editor.user_list_activated.connect(self._on_custom_user_list_selection)
         editor.user_list_activated.connect(self._track_user_list_usage)
         editor.user_list_dismissed.connect(self._on_user_list_dismissed)
+        editor.user_list_closed.connect(self._on_user_list_closed)
         editor.destroyed.connect(self.shutdown)
 
         try:
@@ -1511,7 +1512,8 @@ class AutoCompleteManager(QObject):
 
     def _show_custom_completion(self, force: bool = False) -> None:
         """Mostra il completamento ordinario senza il popup API nativo."""
-        if self._shutting_down:
+        if self._shutting_down or self._completion_blocked():
+            self._cancel_custom_popup()
             return
         line, col = self._editor.getCursorPosition()
         prefix = self._completion_prefix(line, col)
@@ -1634,13 +1636,25 @@ class AutoCompleteManager(QObject):
         except Exception:
             before = ""
         saved = self._suppressed_before
-        if before.startswith(saved) or saved.startswith(before):
+        if saved and (before.startswith(saved) or saved.startswith(before)):
             return True
         self._clear_completion_suppression()
         return False
 
+    def _on_user_list_closed(self) -> None:
+        """La lista è stata chiusa: annulla timer e risposte LSP in volo."""
+        try:
+            self._lsp_completion_timer.stop()
+        except RuntimeError:
+            pass
+        self._lsp_request_id = None
+        self._lsp_request_uri = ""
+        self._lsp_request_cursor = None
+        self._lsp_items.clear()
+        self._lsp_popup_open = False
+
     def _on_user_list_dismissed(self) -> None:
-        """L'utente ha chiuso il popup: annulla anche le richieste in volo."""
+        """L'utente ha scartato il token: oltre a chiudere, lo sopprime."""
         self._completion_suppressed = True
         self._suppressed_line = -1
         self._suppressed_before = ""
@@ -1652,15 +1666,11 @@ class AutoCompleteManager(QObject):
             )[-200:]
         except Exception:
             pass
-        try:
-            self._lsp_completion_timer.stop()
-        except RuntimeError:
-            pass
-        self._lsp_request_id = None
-        self._lsp_request_uri = ""
-        self._lsp_request_cursor = None
-        self._lsp_items.clear()
-        self._lsp_popup_open = False
+        # Anche lo stato del popup ambienti va azzerato, altrimenti al
+        # prossimo \beg il popup early non verrebbe più mostrato.
+        self._env_popup_needs_brace = False
+        self._context_shown = None
+        self._on_user_list_closed()
 
     # ── Popup contestuali LaTeX ───────────────────────────────────────────────
 
@@ -1726,7 +1736,9 @@ class AutoCompleteManager(QObject):
         if self._completion_suppressed:
             # L'utente ha appena scartato il completamento di questo token:
             # i popup contestuali LaTeX non devono scavalcare la soppressione.
-            return False
+            # True = contesto gestito (intenzionalmente senza popup), così i
+            # chiamanti non ricadono nell'auto-chiusura generica delle graffe.
+            return True
         shown = tuple(str(item) for item in items)
         if (getattr(self._editor, "_user_list_popup", None) is not None
                 and self._context_shown == (list_id, shown)):
@@ -1785,7 +1797,8 @@ class AutoCompleteManager(QObject):
         dedicata: in quel caso ``_show_custom_completion`` non deve eseguire
         (chiuderebbe il menu appena aperto, come accadeva prima del fix).
         """
-        if self._language != "latex" or self._shutting_down:
+        if (self._language != "latex" or self._shutting_down
+                or self._completion_blocked()):
             return False
         line, col = self._editor.getCursorPosition()
         try:
@@ -1881,7 +1894,7 @@ class AutoCompleteManager(QObject):
 
         # 4) Altri argomenti contestuali: \cite{, \ref{, \usepackage{…
         brace = re.search(
-            r'\\(\w+)\*?(?:\[[^\]\n]*\])?\{([^{}]*)$', line_text
+            r'\\(\w+)\*?(?:\[[^\]\n]*\])*\{([^{}]*)$', line_text
         )
         if brace:
             key = ("brace", brace.group(1))
@@ -2030,6 +2043,8 @@ class AutoCompleteManager(QObject):
             return
         if self._completion_suppressed and not force:
             return
+        if self._completion_blocked():
+            return
         path = getattr(self._editor, "file_path", None)
         client = getattr(self._editor, "_lsp_client", None)
         if client is not None and getattr(client, "_stopped", False):
@@ -2075,6 +2090,27 @@ class AutoCompleteManager(QObject):
         self._lsp_request_id = request_id
         self._lsp_request_uri = path.as_uri()
         self._lsp_request_cursor = (line, col)
+
+    def _completion_blocked(self) -> bool:
+        """True in editor read-only, commenti e corpi verbatim LaTeX."""
+        editor = self._editor
+        try:
+            if editor.isReadOnly():
+                return True
+        except Exception:
+            pass
+        if self._language != "latex":
+            return False
+        try:
+            from PyQt6.Qsci import QsciScintilla
+            from editor.lexer_latex_custom import S_COMMENT, S_VERBATIM
+            position = editor.SendScintilla(QsciScintilla.SCI_GETCURRENTPOS)
+            style = editor.SendScintilla(
+                QsciScintilla.SCI_GETSTYLEAT, max(0, position - 1)
+            )
+            return style in (S_COMMENT, S_VERBATIM)
+        except Exception:
+            return False
 
     def _completion_prefix(self, line: int, col: int) -> str:
         try:
@@ -2187,6 +2223,8 @@ class AutoCompleteManager(QObject):
         """
         if self._language != "latex" or char != "{":
             return False
+        if self._completion_blocked():
+            return False
 
         self._enable_cwl_for_completion(force=True)
 
@@ -2223,7 +2261,7 @@ class AutoCompleteManager(QObject):
         # Può esserci un argomento opzionale fra comando e graffa:
         # \includegraphics[width=...]{, \cite[postnote]{, \usepackage[opts]{
         match = re.search(
-            r'\\(\w+)\*?(\[[^\]\n]*\])?\{([^{}]*)$', line_text
+            r'\\(\w+)\*?((?:\[[^\]\n]*\])*)\{([^{}]*)$', line_text
         )
         if not match:
             return False
@@ -2239,7 +2277,7 @@ class AutoCompleteManager(QObject):
                    "vref", "vpageref", "cpageref", "labelcref"):
             self._complete_labels(partial, key)
             return True
-        elif cmd == "hyperref" and optional_arg is None:
+        elif cmd == "hyperref" and not optional_arg:
             # \hyperref[label]{text}: il label va fra [ ], non fra { }.
             # Con l'argomento opzionale già presente lasciamo il completamento
             # generico al testo del link.

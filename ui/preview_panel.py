@@ -3896,7 +3896,8 @@ def _tex_pdf_path(editor):
                        if profile_name else {})
             if not profile:
                 profile = manager.get_profiles().get(profile_name, {}) if profile_name else {}
-            output_ref = profile.get("output_directory", profile.get("output_dir"))
+            output_ref = (profile.get("output_directory")
+                          or profile.get("output_dir"))
             if profile.get("ramdisk"):
                 ramdisk_dir = manager._ramdisk_build_dir(context.root)
                 if ramdisk_dir and (ramdisk_dir / f"{context.root.stem}.pdf").exists():

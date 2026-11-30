@@ -230,6 +230,28 @@ selezionata per i file LaTeX; **Modifica profili completi…** apre lo stesso ed
 raggiungibile con `F8`. Le impostazioni globali esistenti e i profili di progetto
 `.notepadpq-build.json` restano validi.
 
+### Commento magico per il motore (`!TeX program`)
+
+Il primo commento magico del documento può scegliere il motore di compilazione,
+sovrascrivendo la ricetta configurata per l'estensione:
+
+```latex
+% !TeX program = pdflatex
+% !TeX TS-program = xelatex
+```
+
+Sono accettate entrambe le forme, in qualsiasi combinazione di maiuscole e
+minuscole e con spazi attorno a `=`. Il valore può essere `pdflatex`, `xelatex`,
+`lualatex` (o `latexmk`, che usa il profilo PDF predefinito). Viene cercato prima
+nel file aperto — così funziona anche con modifiche non ancora salvate — e poi
+nel file root, utile nei progetti con `% !TEX root`. Se non esiste un profilo
+corrispondente, viene mostrato un avviso nel pannello Build e si usa il profilo
+configurato. La voce del menu LaTeX **Aggiungi commenti magici…** inserisce già
+queste direttive all'inizio del file.
+
+Per disattivare il comportamento, impostare `build/respect_magic_program` a
+`false` nelle impostazioni (è `true` di default).
+
 Comandi tipici sono:
 
 ```text

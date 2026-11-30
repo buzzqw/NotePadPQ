@@ -1476,7 +1476,8 @@
     "preset_disabled": "(désactivé)"
   },
   "lsp_panel": {
-    "no_problems": "Aucun problème détecté"
+    "no_problems": "Aucun problème détecté",
+    "other_files": "… {n} problèmes dans d'autres fichiers de l'espace de travail (masqués)"
   },
   "split_view": {
     "panel1": "① Panneau 1",
@@ -1941,6 +1942,8 @@
   "build": {
     "error_prefix": "[Erreur] {error}",
     "magic_comment_detected": "🪄 [Magic Comment détecté : compilation du fichier racine -> {root}]",
+    "magic_program_detected": "🪄 [Magic Comment : compilation avec {program} (profil : {profile})]",
+    "magic_program_unavailable": "⚠️ [Magic Comment demande '{program}', mais aucun profil de compilation correspondant : utilisation du profil configuré]",
     "magic_comment_ignored": "⚠️ [Magic Comment ignoré : le fichier racine '{file}' n'existe pas dans {dir}]",
     "no_profile": "[Aucun profil pour {suffix}]",
     "no_command": "[Aucune commande '{action}' dans le profil {profile}]",

@@ -1634,7 +1634,8 @@
     "preset_disabled": "(disabled)"
   },
   "lsp_panel": {
-    "no_problems": "No problems detected"
+    "no_problems": "No problems detected",
+    "other_files": "… {n} problems in other workspace files (hidden)"
   },
   "split_view": {
     "panel1": "① Panel 1",
@@ -2124,6 +2125,8 @@
   "build": {
     "error_prefix": "[Error] {error}",
     "magic_comment_detected": "[Magic Comment detected: compiling root file -> {root}]",
+    "magic_program_detected": "🪄 [Magic Comment: compiling with {program} (profile: {profile})]",
+    "magic_program_unavailable": "⚠️ [Magic Comment requests '{program}', but no matching build profile was found: using the configured profile]",
     "magic_comment_ignored": "[Magic Comment ignored: root file '{file}' not found in {dir}]",
     "no_profile": "[No profile for {suffix}]",
     "no_command": "[No command '{action}' in profile {profile}]",

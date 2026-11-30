@@ -87,6 +87,14 @@ def resolve_relative_path(base_dir: str | Path, reference: str | Path) -> Path:
 
 _ENCODING_MARKER_RE = re.compile(r"coding[:=]\s*([-\w.]+)")
 _TEX_ENCODING_RE = re.compile(r"%\s*!TEX\s+encoding\s*=\s*([-\w.]+)", re.IGNORECASE)
+# `% !TeX program = pdflatex` / `% !TeX TS-program = xelatex`: seleziona il
+# motore di compilazione. Si accetta qualsiasi maiuscola/minuscola e spaziatura
+# attorno a `!TEX`, come per gli altri commenti magici già supportati.
+_TEX_PROGRAM_RE = re.compile(
+    r"^[ \t]*%[ \t]*!TEX[ \t]+(?:TS-)?program[ \t]*=[ \t]*"
+    r"(?P<program>[A-Za-z0-9_.-]+)[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
 _ENCODING_ALIASES = {
     "utf8": "utf-8",
     "latin1": "latin-1",
@@ -123,6 +131,25 @@ def detect_source_encoding(path: Path) -> str:
     except LookupError:
         return "utf-8"
     return name
+
+
+def detect_latex_program(content: str | None) -> str | None:
+    """Restituisce il motore richiesto da un commento magico ``!TeX program``.
+
+    Supporta sia ``% !TeX program = pdflatex`` sia la variante TeXShop/TeXworks
+    ``% !TeX TS-program = xelatex``. Viene esaminato solo l'inizio del file,
+    come per ``!TEX root`` e ``!TEX encoding``; il primo commento valido vince.
+    Il valore è normalizzato in minuscolo, senza estensione ``.exe``.
+    """
+    if not content:
+        return None
+    match = _TEX_PROGRAM_RE.search(content[:4096])
+    if match is None:
+        return None
+    program = match.group("program").strip().lower()
+    if program.endswith(".exe"):
+        program = program[:-4]
+    return program or None
 
 
 def _read_text(path: Path) -> str:
@@ -553,6 +580,7 @@ __all__ = [
     "LatexProjectContext",
     "LatexSourceCache",
     "collect_included_files",
+    "detect_latex_program",
     "detect_source_encoding",
     "expected_pdf_path",
     "get_output_directory",

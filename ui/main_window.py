@@ -2261,6 +2261,12 @@ class MainWindow(QMainWindow):
                 and getattr(editor, "_deferred_load", False)
                 and not getattr(self, "_restoring_session", False)):
             self._load_deferred(editor)
+
+        # Il pannello Diagnostica mostra solo i problemi del documento attivo
+        # e del suo progetto LaTeX, non quelli di tutta la cartella di lavoro.
+        diag_panel = getattr(self, "_diag_panel", None)
+        if diag_panel is not None:
+            diag_panel.set_context(editor)
         if editor is None:
             if self._prev_editor is not None:
                 self._detach_latex_autobuild(self._prev_editor)

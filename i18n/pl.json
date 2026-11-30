@@ -1476,7 +1476,8 @@
     "preset_disabled": "(wyłączony)"
   },
   "lsp_panel": {
-    "no_problems": "Nie wykryto problemów"
+    "no_problems": "Nie wykryto problemów",
+    "other_files": "… {n} problemów w innych plikach obszaru roboczego (ukrytych)"
   },
   "split_view": {
     "panel1": "① Panel 1",
@@ -1941,6 +1942,8 @@
   "build": {
     "error_prefix": "[Błąd] {error}",
     "magic_comment_detected": "🪄 [Magic Comment wykryty: kompiluję plik główny -> {root}]",
+    "magic_program_detected": "🪄 [Magic Comment: kompiluję z {program} (profil: {profile})]",
+    "magic_program_unavailable": "⚠️ [Magic Comment żąda '{program}', ale nie znaleziono pasującego profilu kompilacji: używam skonfigurowanego profilu]",
     "magic_comment_ignored": "⚠️ [Magic Comment zignorowany: plik główny '{file}' nie znaleziony w {dir}]",
     "no_profile": "[Brak profilu dla {suffix}]",
     "no_command": "[Brak polecenia '{action}' w profilu {profile}]",

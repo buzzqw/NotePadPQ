@@ -909,6 +909,73 @@ class BuildManager(QObject):
                 return name
         return None
 
+    # ── Commenti magici: scelta del motore di compilazione ─────────────────────
+
+    @staticmethod
+    def resolve_magic_program(content: str | None, root: Path | None = None) -> str | None:
+        """Motore richiesto da ``% !TeX program``/``% !TeX TS-program``.
+
+        Il file aperto ha la precedenza (può contenere modifiche non salvate);
+        si ricade sul file radice quando la directive è lì. Il root viene
+        letto dalla cache, così un progetto con ``!TEX root`` funziona lo stesso.
+        """
+        from core.latex_project import detect_latex_program, read_cached_text
+
+        program = detect_latex_program(content)
+        if program:
+            return program
+        if root is not None and root.is_file():
+            try:
+                return detect_latex_program(read_cached_text(root))
+            except OSError:
+                return None
+        return None
+
+    @staticmethod
+    def _command_engine(command: str) -> str | None:
+        """Estrae il motore (primo token) da un comando di profilo."""
+        if not command:
+            return None
+        match = re.match(r"^\s*(?:'[^']+'|\"[^\"]+\"|\S+)", str(command))
+        if match is None:
+            return None
+        exe = Path(match.group(0).strip().strip("'\"")).name.lower()
+        if exe.endswith(".exe"):
+            exe = exe[:-4]
+        return exe or None
+
+    def profile_for_program(self, program: str, path: Path | None = None) -> str | None:
+        """Restituisce un profilo LaTeX che compila con ``program``.
+
+        Preferisce il profilo canonico ``LaTeX (xelatex)``; altrimenti cerca
+        un profilo utente/progetto il cui comando inizi con il motore richiesto.
+        """
+        aliases = {
+            "latexmk": "pdflatex",
+            "pdftex": "pdflatex",
+            "xetex": "xelatex",
+            "luatex": "lualatex",
+        }
+        program = aliases.get(program, program)
+        candidates = dict(self._profiles)
+        if path is not None:
+            candidates.update(self.get_project_profiles(path))
+
+        canonical = f"LaTeX ({program})"
+        if canonical in candidates:
+            return canonical
+        for name, profile in candidates.items():
+            if not isinstance(profile, dict):
+                continue
+            for action in ("compile", "run", "build"):
+                command = str(profile.get(action, "") or "")
+                engine = self._command_engine(command)
+                if engine == program:
+                    return name
+                if engine == "latexmk" and f"-{program}" in command:
+                    return name
+        return None
+
     # ── Configurazione di progetto (.notepadpq-build.json) ─────────────────────
 
     def _find_project_config(self, file_path: Path) -> dict | None:
@@ -1075,6 +1142,28 @@ class BuildManager(QObject):
             self._build_contexts[run_id] = latex_context
 
         profile_name = self.get_profile_for_file(editor_file_path)
+        if latex_context and Settings.instance().get("build/respect_magic_program", True):
+            magic_program = self.resolve_magic_program(content, file_path)
+            if magic_program:
+                magic_profile = self.profile_for_program(
+                    magic_program, editor_file_path)
+                if magic_profile:
+                    if magic_profile != profile_name:
+                        self.build_output.emit(run_id, tr(
+                            "build.magic_program_detected",
+                            program=magic_program, profile=magic_profile,
+                            default="Magic comment: compiling with {program} "
+                                    "(profile: {profile}).",
+                        ))
+                    profile_name = magic_profile
+                else:
+                    self.build_output.emit(run_id, tr(
+                        "build.magic_program_unavailable",
+                        program=magic_program,
+                        default="Magic comment requests '{program}', but no "
+                                "matching build profile was found: using the "
+                                "configured profile instead.",
+                    ))
         if not profile_name:
             message = tr("build.no_profile", suffix=file_path.suffix)
             self._finish_without_worker(run_id, message)

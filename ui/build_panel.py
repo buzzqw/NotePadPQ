@@ -640,19 +640,28 @@ class BuildPanel(QWidget):
 
         ext = path.suffix.lower()
         override = self._bm._profile_overrides.get(ext, "")
-
         if override and override in self._bm.get_profiles():
-            idx = self._profile_combo.findData(override)
-            self._profile_combo.blockSignals(True)
-            self._profile_combo.setCurrentIndex(idx if idx > 0 else 0)
-            self._profile_combo.blockSignals(False)
-            self._set_active_profile(override)
+            name = override
         else:
-            self._profile_combo.blockSignals(True)
-            self._profile_combo.setCurrentIndex(0)
-            self._profile_combo.blockSignals(False)
-            name = self._bm.get_profile_for_file(path)
-            self._set_active_profile(name or "")
+            name = self._bm.get_profile_for_file(path) or ""
+
+        # Il commento magico !TeX program vince anche nella UI: il profilo
+        # mostrato deve coincidere con quello che verrà usato dalla build.
+        from config.settings import Settings
+        if (ext in {".tex", ".ltx", ".latex"}
+                and Settings.instance().get("build/respect_magic_program", True)):
+            content = editor.get_content() if hasattr(editor, "get_content") else ""
+            program = self._bm.resolve_magic_program(content, path)
+            if program:
+                magic_name = self._bm.profile_for_program(program, path)
+                if magic_name:
+                    name = magic_name
+
+        idx = self._profile_combo.findData(name) if name else -1
+        self._profile_combo.blockSignals(True)
+        self._profile_combo.setCurrentIndex(idx if idx > 0 else 0)
+        self._profile_combo.blockSignals(False)
+        self._set_active_profile(name)
 
     def _bind_checker(self, editor) -> None:
         """Unifica nel pannello build i problemi del checker LaTeX corrente."""
@@ -808,6 +817,11 @@ class BuildPanel(QWidget):
             return
         self._output.clear()
         self._full_log.clear()
+        # Scarta le diagnostiche LSP accumulate da file estranei al progetto
+        # che si sta compilando (texlab pubblica per l'intera cartella).
+        diag_panel = getattr(self._mw, "_diag_panel", None)
+        if diag_panel is not None:
+            diag_panel.on_build_started()
         self._build_errors = []
         self._error_tree.clear()
         self._current_error_idx = -1

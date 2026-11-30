@@ -127,6 +127,9 @@ LaTeX is a first-class workflow, not only a syntax-highlighting mode.
 
 - Root resolution follows project conventions such as `% !TEX root`,
   `.latexmkrc`, `main.tex` and included files.
+- A `% !TeX program = pdflatex` (or `% !TeX TS-program = xelatex`) magic comment
+  selects the build engine for the document, overriding the configured recipe;
+  set `build/respect_magic_program` to `false` to disable it.
 - The Build Panel provides 11 built-in profiles:
   `Python`, `Python (uv)`, `C (gcc)`, `C++ (g++)`, `LaTeX (pdflatex)`,
   `LaTeX (xelatex)`, `LaTeX (lualatex)`, `Make`, `Bash`,

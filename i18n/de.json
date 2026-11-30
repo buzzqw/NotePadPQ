@@ -1476,7 +1476,8 @@
     "preset_disabled": "(deaktiviert)"
   },
   "lsp_panel": {
-    "no_problems": "Keine Probleme erkannt"
+    "no_problems": "Keine Probleme erkannt",
+    "other_files": "… {n} Probleme in anderen Dateien des Arbeitsbereichs (ausgeblendet)"
   },
   "split_view": {
     "panel1": "① Bereich 1",
@@ -1941,6 +1942,8 @@
   "build": {
     "error_prefix": "[Fehler] {error}",
     "magic_comment_detected": "🪄 [Magic Comment erkannt: kompiliere Root-Datei -> {root}]",
+    "magic_program_detected": "🪄 [Magic Comment: kompiliere mit {program} (Profil: {profile})]",
+    "magic_program_unavailable": "⚠️ [Magic Comment fordert '{program}', aber kein passendes Build-Profil gefunden: verwende das konfigurierte Profil]",
     "magic_comment_ignored": "⚠️ [Magic Comment ignoriert: Root-Datei '{file}' nicht gefunden in {dir}]",
     "no_profile": "[Kein Profil für {suffix}]",
     "no_command": "[Kein Befehl '{action}' in Profil {profile}]",

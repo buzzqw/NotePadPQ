@@ -230,6 +230,27 @@ directory and pipeline. **Apply** sets the selected recipe for LaTeX files;
 Existing global settings and `.notepadpq-build.json` project profiles remain
 valid.
 
+### Magic comment for the engine (`!TeX program`)
+
+A magic comment at the top of the document can select the build engine,
+overriding the recipe configured for the extension:
+
+```latex
+% !TeX program = pdflatex
+% !TeX TS-program = xelatex
+```
+
+Both spellings are accepted, in any letter case and with spaces around `=`.
+Values are `pdflatex`, `xelatex`, `lualatex` (or `latexmk`, which maps to the
+default PDF profile). The directive is looked up in the open file first — so it
+also works with unsaved edits — and then in the root file, which helps projects
+using `% !TEX root`. If no matching profile exists, the Build panel reports a
+warning and the configured profile is used. The LaTeX menu item **Add magic
+comments…** already inserts these directives at the top of the file.
+
+To disable the behaviour, set `build/respect_magic_program` to `false` in the
+settings (it defaults to `true`).
+
 Typical engine commands are:
 
 ```text

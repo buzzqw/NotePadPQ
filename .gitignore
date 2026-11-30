@@ -93,6 +93,9 @@ tests/*
 !tests/test_latex_image_dialog.py
 !tests/test_git_async.py
 !tests/test_lsp_content_sync.py
+!tests/test_lsp_panel_rebuild.py
+!tests/test_lsp_panel_context.py
+!tests/test_latex_magic_program.py
 !tests/test_non_latex_reliability.py
 !tests/test_non_latex_replace_unicode.py
 !tests/test_non_latex_ui_ux.py

@@ -584,7 +584,7 @@ INDICATOR_MARK4     = 4
 INDICATOR_SMART_HL  = 5   # Smart Highlight: parola sotto cursore
 INDICATOR_SPELL     = 6   # Sottolineatura a zig-zag rossa per errori ortografici
 INDICATOR_FIND_LINE = 7   # Evidenziazione riga intera durante la navigazione risultati
-INDICATOR_LATEX_COL = 8   # Warning colonne tabella LaTeX (squiggly ambra)
+INDICATOR_LATEX_COL = 8   # Warning colonne tabella LaTeX (squiggly rosso)
 INDICATOR_LANGUAGETOOL = 9 # Errori grammaticali LanguageTool (squiggly ambra)
 
 # ─── EditorWidget ─────────────────────────────────────────────────────────────
@@ -992,13 +992,12 @@ class EditorWidget(QsciScintilla):
         self.setIndicatorDrawUnder(True, INDICATOR_FIND_LINE)
         self.set_find_line_indicator_theme(True)
 
-        # Indicatore colonne tabella LaTeX: squiggly ambra sotto il testo.
-        # Simile allo spell checker ma giallo/ambra per differenziare i warning
-        # di colonna (\"troppe/poche colonne nella tabella\") dagli errori rossi.
+        # Indicatore colonne tabella LaTeX: squiggly rosso sotto il testo
+        # (evidenzia le colonne in eccesso nelle righe o nella specifica).
         self.indicatorDefine(
             QsciScintilla.IndicatorStyle.SquiggleIndicator, INDICATOR_LATEX_COL
         )
-        self.setIndicatorForegroundColor(QColor(200, 160, 0), INDICATOR_LATEX_COL)
+        self.setIndicatorForegroundColor(QColor(235, 50, 50), INDICATOR_LATEX_COL)
         self.setIndicatorDrawUnder(True, INDICATOR_LATEX_COL)
 
         # Indicatori LanguageTool: colore distinto sia dallo spell checker sia
@@ -1209,7 +1208,7 @@ class EditorWidget(QsciScintilla):
             self._commit_env_rename(watch)
             self._env_rename_watch = None
 
-        if token is not None:
+        if token is not None and token["name"].strip():
             self._env_rename_watch = {"line": line, **token}
 
     def _commit_env_rename(self, watch: dict) -> None:
@@ -1227,7 +1226,7 @@ class EditorWidget(QsciScintilla):
 
         new_name = current["name"]
         old_name = watch["name"]
-        if new_name == old_name or not new_name.strip():
+        if not old_name.strip() or not new_name.strip() or new_name == old_name:
             return
 
         try:
@@ -1237,6 +1236,8 @@ class EditorWidget(QsciScintilla):
         if match is None:
             return
         m_line, m_start, m_end = match
+        if self.text(m_line)[m_start:m_end] != old_name:
+            return
 
         cur_line, cur_col = self.getCursorPosition()
         self._env_rename_committing = True

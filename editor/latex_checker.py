@@ -53,6 +53,11 @@ _MARKER_WARNING_SYM = QsciScintilla.MarkerSymbol.RightTriangle
 # Full-project checks are too expensive to repeat after every pause while
 # editing a large source. They are still run on initial load and on demand.
 _LIVE_CHECK_MAX_BYTES = 1 * 1024 * 1024
+# Fast live tabular column validation runs synchronously on small/medium buffers
+# so mismatched columns or excess column specifiers highlight while typing.
+_LIVE_TABULAR_MAX_BYTES = 256 * 1024
+_LIVE_TABULAR_DEBOUNCE_MS = 120
+_LIVE_TABULAR_WINDOW_LINES = 250
 
 
 class _CheckWorker(SafeQThread):
@@ -373,6 +378,12 @@ class LaTeXChecker(QObject):
         self._timer.setSingleShot(True)
         self._timer.setInterval(1500)  # debounce: 1.5 secondi dopo l'ultima modifica
         self._timer.timeout.connect(self._run_live_check)
+
+        self._tabular_timer = QTimer(self)
+        self._tabular_timer.setSingleShot(True)
+        self._tabular_timer.setInterval(_LIVE_TABULAR_DEBOUNCE_MS)
+        self._tabular_timer.timeout.connect(self._run_live_tabular_check)
+
         editor.destroyed.connect(self.stop)
 
         self._setup_markers()
@@ -396,6 +407,8 @@ class LaTeXChecker(QObject):
             return
         self._editor.textChanged.connect(self._on_text_changed)
         self._started = True
+        if self._enabled and self._editor.length() > 0:
+            self._tabular_timer.start()
 
     def stop(self) -> None:
         """Scollega il checker."""
@@ -406,6 +419,9 @@ class LaTeXChecker(QObject):
                 pass
             self._started = False
         self._timer.stop()
+        tabular_timer = self.__dict__.get("_tabular_timer")
+        if tabular_timer is not None:
+            tabular_timer.stop()
         self._gen += 1
         self._last_issues = []
         workers = set(self._old_workers)
@@ -463,6 +479,10 @@ class LaTeXChecker(QObject):
     def set_enabled(self, enabled: bool) -> None:
         self._enabled = enabled
         if not enabled:
+            self._timer.stop()
+            tabular_timer = self.__dict__.get("_tabular_timer")
+            if tabular_timer is not None:
+                tabular_timer.stop()
             self._last_issues = []
             self._clear_markers()
             self._clear_tabular_indicators()
@@ -471,8 +491,54 @@ class LaTeXChecker(QObject):
     # ── Trigger ───────────────────────────────────────────────────────────────
 
     def _on_text_changed(self) -> None:
-        if self._enabled and self._editor.length() <= _LIVE_CHECK_MAX_BYTES:
+        if not self._enabled:
+            return
+        if self._editor.length() <= _LIVE_CHECK_MAX_BYTES:
             self._timer.start()
+        tabular_timer = self.__dict__.get("_tabular_timer")
+        if tabular_timer is not None:
+            tabular_timer.start()
+
+    def _run_live_tabular_check(self) -> None:
+        """Aggiorna rapidamente gli indicatori colonne tabella mentre si scrive.
+
+        Su file piccoli/medi scansiona l'intero buffer; su file grandi (>256 KB)
+        scansiona solo una finestra locale intorno al cursore così la risposta
+        resta istantanea anche su sorgenti multi-MB.
+        """
+        if not self._enabled or not self._started:
+            return
+        if self._editor.length() <= _LIVE_TABULAR_MAX_BYTES:
+            text = self._editor.text()
+            if "\\begin" not in text:
+                self._clear_tabular_indicators()
+                return
+            issues = tabular_column_issues(text)
+            self._apply_tabular_indicators(issues)
+            return
+
+        total_lines = self._editor.lines()
+        if total_lines <= 0:
+            return
+        cur_line, _ = self._editor.getCursorPosition()
+        start_line = max(0, cur_line - _LIVE_TABULAR_WINDOW_LINES)
+        end_line = min(total_lines, cur_line + _LIVE_TABULAR_WINDOW_LINES)
+        if start_line >= end_line:
+            return
+        window_text = "\n".join(
+            self._editor.text(ln).rstrip("\r\n")
+            for ln in range(start_line, end_line)
+        )
+        if "\\begin" not in window_text:
+            self._clear_tabular_indicators(start_line, end_line - 1)
+            return
+        issues = tabular_column_issues(window_text)
+        for issue in issues:
+            issue["line"] = issue.get("line", 0) + start_line
+            if issue.get("col_line") is not None:
+                issue["col_line"] += start_line
+        self._clear_tabular_indicators(start_line, end_line - 1)
+        self._apply_tabular_indicators(issues, clear=False)
 
     def _run_live_check(self) -> None:
         self._run_check(include_project=False)
@@ -480,6 +546,9 @@ class LaTeXChecker(QObject):
     def force_check(self) -> None:
         """Esegui subito il controllo (es. su salvataggio file)."""
         self._timer.stop()
+        tabular_timer = self.__dict__.get("_tabular_timer")
+        if tabular_timer is not None:
+            tabular_timer.stop()
         self._run_check()
 
     # ── Controllo (asincrono) ──────────────────────────────────────────────────
@@ -521,31 +590,44 @@ class LaTeXChecker(QObject):
         except RuntimeError:
             pass
 
+    def _resolved_editor_file(self) -> Path | None:
+        current_file = getattr(self._editor, "file_path", None)
+        if current_file is None:
+            return None
+        try:
+            return Path(current_file).resolve()
+        except (OSError, TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _issue_in_current_file(
+        issue: dict,
+        current_file: Path | None,
+        same_file: dict[object, bool],
+    ) -> bool:
+        issue_file = issue.get("file")
+        if issue_file is None:
+            return True
+        if current_file is None:
+            return False
+        is_current = same_file.get(issue_file)
+        if is_current is None:
+            try:
+                is_current = Path(issue_file).resolve() == current_file
+            except (OSError, TypeError, ValueError):
+                is_current = False
+            same_file[issue_file] = is_current
+        return is_current
+
     def _apply_markers(self, issues: list[dict]) -> None:
         self._clear_markers()
-        current_file = getattr(self._editor, "file_path", None)
-        if current_file is not None:
-            try:
-                current_file = Path(current_file).resolve()
-            except (OSError, TypeError, ValueError):
-                current_file = None
+        current_file = self._resolved_editor_file()
         # resolve() fa una lstat per componente del percorso: con migliaia di
         # segnalazioni sul thread GUI bloccava l'interfaccia per centinaia di ms.
         same_file: dict[object, bool] = {}
         for issue in issues:
-            issue_file = issue.get("file")
-            if issue_file is not None and current_file is None:
+            if not self._issue_in_current_file(issue, current_file, same_file):
                 continue
-            if issue_file is not None and current_file is not None:
-                is_current = same_file.get(issue_file)
-                if is_current is None:
-                    try:
-                        is_current = Path(issue_file).resolve() == current_file
-                    except (OSError, TypeError, ValueError):
-                        is_current = False
-                    same_file[issue_file] = is_current
-                if not is_current:
-                    continue
             line = issue.get("line", 0)
             marker = (_MARKER_ERROR
                       if issue.get("severity") == "error"
@@ -554,26 +636,38 @@ class LaTeXChecker(QObject):
 
     # ── Indicatori colonne tabella ──────────────────────────────────────────
 
-    def _clear_tabular_indicators(self) -> None:
-        """Rimuove gli indicatori colonne tabella dall'editor."""
+    def _clear_tabular_indicators(
+        self, start_line: int = 0, end_line: int | None = None
+    ) -> None:
+        """Rimuove gli indicatori colonne tabella dall'editor (o da un intervallo)."""
         try:
             from editor.editor_widget import INDICATOR_LATEX_COL
             ed = self._editor
             last_line = ed.lines() - 1
             if last_line < 0:
                 return
-            ed.clearIndicatorRange(0, 0, last_line,
-                                   len(ed.text(last_line)), INDICATOR_LATEX_COL)
+            lo = max(0, start_line)
+            hi = last_line if end_line is None else min(last_line, end_line)
+            if lo > hi:
+                return
+            ed.clearIndicatorRange(lo, 0, hi, len(ed.text(hi)), INDICATOR_LATEX_COL)
         except RuntimeError:
             pass
 
-    def _apply_tabular_indicators(self, issues: list[dict]) -> None:
-        """Sottolinea con squiggly ambra: (a) & di troppo nelle righe del corpo
-        tabella, (b) X in eccesso nella column spec della riga \\begin."""
+    def _apply_tabular_indicators(
+        self, issues: list[dict], *, clear: bool = True
+    ) -> None:
+        """Sottolinea in rosso: (a) colonne in eccesso nelle righe del corpo
+        tabella, (b) lettere colonna in eccesso nella specifica della riga \\begin."""
         from editor.editor_widget import INDICATOR_LATEX_COL
-        self._clear_tabular_indicators()
+        if clear:
+            self._clear_tabular_indicators()
+        current_file = self._resolved_editor_file()
+        same_file: dict[object, bool] = {}
         seen = set()
         for issue in issues:
+            if not self._issue_in_current_file(issue, current_file, same_file):
+                continue
             # (a) Body row: highlight from excess & to end of line
             hs = issue.get("highlight_start")
             he = issue.get("highlight_end")

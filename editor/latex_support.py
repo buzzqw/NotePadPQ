@@ -873,6 +873,9 @@ PACKAGE_OPTIONS: dict[str, list[str]] = {
 
 # ─── LaTeXSupport: parser e connessioni ──────────────────────────────────────
 
+_RE_BEGIN_END_ALLOW_EMPTY = re.compile(r"\\(begin|end)\{([^}]*)\}")
+
+
 class LaTeXSupport:
     """
     Classe statica. Fornisce parsing e supporto LaTeX avanzato.
@@ -1021,6 +1024,14 @@ class LaTeXSupport:
             return
 
         # ── \begin{env} → \end{env} ─────────────────────────────────────────
+        watch = getattr(editor, "_env_rename_watch", None)
+        if watch is not None and watch.get("line") == line - 1:
+            commit = getattr(editor, "_commit_env_rename", None)
+            if callable(commit):
+                commit(watch)
+            editor._env_rename_watch = None
+            prev_line = editor.text(line - 1)
+
         m = re.search(r'\\begin\{([^}]+)\}', prev_line)
         if not m:
             return
@@ -1171,10 +1182,47 @@ class LaTeXSupport:
         text_before = line_text[:col]
         brace_pos = text_before.rfind('{')
         partial = text_before[brace_pos + 1:] if brace_pos >= 0 else ""
+        text_after = line_text[col:]
+        rest_in_brace = re.match(r'^([^}\n]*)\}', text_after)
+        token_start = brace_pos - len("\\begin") if brace_pos >= len("\\begin") else -1
+        watch = getattr(editor, "_env_rename_watch", None)
+        watching_here = (
+            watch is not None
+            and watch.get("line") == line
+            and watch.get("kind") == "begin"
+            and watch.get("token_start") == token_start
+            and bool(str(watch.get("name", "")).strip())
+        )
 
         # Indentazione della riga corrente
         indent_str = line_text[:len(line_text) - len(line_text.lstrip())]
         inner_indent = indent_str + "    "
+
+        # Se stiamo rinominando un \begin{...} esistente (ha già la '}' e
+        # argomenti o un watcher di rinomina attivo), sostituiamo solo il nome
+        # dentro {...} e sincronizziamo il corrispondente \end{...} senza
+        # duplicare argomenti obbligatori o aggiungere un nuovo \end{...}.
+        if rest_in_brace is not None and (
+            watching_here
+            or bool(text_after[rest_in_brace.end():].strip())
+        ):
+            replace_end = col + len(rest_in_brace.group(1))
+            editor._in_paste = True
+            try:
+                editor.beginUndoAction()
+                editor.setSelection(line, brace_pos + 1, line, replace_end)
+                editor.replaceSelectedText(env_name)
+                editor.endUndoAction()
+            finally:
+                editor._in_paste = False
+            LaTeXSupport.track_env_usage(env_name)
+            if watching_here:
+                commit = getattr(editor, "_commit_env_rename", None)
+                if callable(commit):
+                    commit(watch)
+                editor._env_rename_watch = None
+            editor.setCursorPosition(line, brace_pos + 1 + len(env_name))
+            return
 
         # Cancella prefisso parziale
         if partial:
@@ -2251,14 +2299,13 @@ class LaTeXSupport:
         \\end{nome} sulla riga data, ritorna un dict con kind ("begin"/"end"),
         token_start (colonna del backslash), name_start/name_end (span
         dell'argomento {nome}, escluse le graffe) e name. Altrimenti None.
-        Usato per rilevare quando il cursore sta modificando il nome di un
-        ambiente, per poi sincronizzare l'altro capo della coppia.
+        Accetta anche {nome} temporaneamente vuoto durante sostituzione/editing.
         """
         stripped = strip_latex_comments(line_text)
-        for m in _RE_BEGIN_END.finditer(stripped):
+        for m in _RE_BEGIN_END_ALLOW_EMPTY.finditer(stripped):
             if m.start(2) <= col <= m.end(2):
                 return {
-                    "kind":       m.group(1),
+                    "kind":        m.group(1),
                     "token_start": m.start(),
                     "name_start":  m.start(2),
                     "name_end":    m.end(2),

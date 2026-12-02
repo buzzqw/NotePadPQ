@@ -109,7 +109,12 @@ _TABULAR_ENVS = frozenset({
 
 _RE_BEGIN_ENV = re.compile(r"\\begin\{([^}]+)\}")
 _RE_END_ENV = re.compile(r"\\end\{([^}]+)\}")
-_RE_RULE = re.compile(r"^\s*\\(?:hline|toprule|midrule|bottomrule|cline)\b")
+_RE_LEADING_RULE = re.compile(
+    r"^\s*\\(?:hline|toprule|midrule|bottomrule|"
+    r"addlinespace(?:\s*\[[^\]]*\])?|"
+    r"cline\s*\{[^}]*\}|"
+    r"cmidrule(?:\s*\([^)]*\))?(?:\s*\[[^\]]*\])?\s*\{[^}]*\})\s*"
+)
 _RE_COLSPEC = re.compile(r"\bcolspec\s*=\s*")
 _ROW_SPECIAL_RE = re.compile(r"[\\{}&]")
 
@@ -193,55 +198,71 @@ def multicolumn_counts(row: str) -> list[int]:
     return counts
 
 
-def count_tabular_cols(col_spec: str) -> int:
-    """Count columns in a tabular column spec. ``|l|c|r|`` → 3."""
-    def count_spec(spec: str) -> int:
-        count = 0
-        index = 0
-        while index < len(spec):
-            char = spec[index]
-            if char == "\\":
+def _tabular_col_positions(col_spec: str, base_offset: int = 0) -> list[int]:
+    """Return absolute offsets for each declared column in ``col_spec``.
+
+    Repeats ``*{N}{...}`` entries so ``len(...)`` matches the declared column
+    count while skipping braced arguments of ``p{}``/``m{}``/``b{}``/``>{}``/
+    ``<{}``/``!{}``/``@{}``, bracketed ``tabularray`` options ``[...]``, and
+    LaTeX command names.
+    """
+    positions: list[int] = []
+    index = 0
+    while index < len(col_spec):
+        char = col_spec[index]
+        if char == "\\":
+            index += 1
+            while index < len(col_spec) and (col_spec[index].isalpha() or col_spec[index] == "@"):
                 index += 1
-                while index < len(spec) and (spec[index].isalpha() or spec[index] == "@"):
-                    index += 1
-                continue
-            if char == "*":
-                cursor = index + 1
-                while cursor < len(spec) and spec[cursor].isspace():
-                    cursor += 1
-                number = read_group(spec, cursor)
-                if number is not None:
-                    repeated = read_group(spec, number[1])
-                    if repeated is not None:
-                        try:
-                            count += int(number[0].strip()) * count_spec(repeated[0])
-                            index = repeated[1]
-                            continue
-                        except ValueError:
-                            pass
-            if char in _COL_CHARS:
-                count += 1
-                index += 1
-                if char in "pmb" and index < len(spec) and spec[index] == "{":
-                    group = read_group(spec, index)
-                    if group is not None:
-                        index = group[1]
-                elif index < len(spec) and spec[index] == "[":
-                    # tabularray X[c], X[2,m] ...: the brackets are options,
-                    # not additional column letters.
-                    close = spec.find("]", index)
-                    if close != -1:
-                        index = close + 1
-                continue
-            if char in "><!@" and index + 1 < len(spec):
-                group = read_group(spec, index + 1)
+            continue
+        if char == "*":
+            cursor = index + 1
+            while cursor < len(col_spec) and col_spec[cursor].isspace():
+                cursor += 1
+            number = read_group(col_spec, cursor)
+            if number is not None:
+                rep_cursor = number[1]
+                while rep_cursor < len(col_spec) and col_spec[rep_cursor].isspace():
+                    rep_cursor += 1
+                repeated = read_group(col_spec, rep_cursor)
+                if repeated is not None:
+                    try:
+                        repeat_count = int(number[0].strip())
+                        if repeat_count > 0:
+                            sub = _tabular_col_positions(
+                                repeated[0], base_offset + rep_cursor + 1
+                            )
+                            positions.extend(sub * repeat_count)
+                        index = repeated[1]
+                        continue
+                    except ValueError:
+                        pass
+        if char in _COL_CHARS:
+            positions.append(base_offset + index)
+            index += 1
+            if char in "pmb" and index < len(col_spec) and col_spec[index] == "{":
+                group = read_group(col_spec, index)
                 if group is not None:
                     index = group[1]
-                    continue
-            index += 1
-        return count
+            elif index < len(col_spec) and col_spec[index] == "[":
+                # tabularray X[c], X[2,m] ...: the brackets are options,
+                # not additional column letters.
+                close = col_spec.find("]", index)
+                if close != -1:
+                    index = close + 1
+            continue
+        if char in "><!@" and index + 1 < len(col_spec):
+            group = read_group(col_spec, index + 1)
+            if group is not None:
+                index = group[1]
+                continue
+        index += 1
+    return positions
 
-    return max(1, count_spec(col_spec))
+
+def count_tabular_cols(col_spec: str) -> int:
+    """Count columns in a tabular column spec. ``|l|c|r|`` → 3."""
+    return max(1, len(_tabular_col_positions(col_spec)))
 
 
 def count_row_cols(row: str) -> int:
@@ -322,17 +343,27 @@ def extract_col_spec(after_begin: str, offset: int, env_name: str = ""):
     return groups[preferred_idx]
 
 
+def _strip_leading_rules(row: str) -> str:
+    """Strip leading table rule commands (``\\hline``, ``\\toprule``, ...)."""
+    rest = row
+    while True:
+        match = _RE_LEADING_RULE.match(rest)
+        if not match:
+            break
+        rest = rest[match.end():]
+    return rest
+
+
 def excess_col_positions(col_spec: str, line_offset: int, excess_count: int = 0):
     """Absolute offsets of column characters.
 
     With ``excess_count == 0`` returns all positions; otherwise only the last
     ``excess_count`` ones (the excess at the end of the spec).
     """
-    positions = [line_offset + index for index, char in enumerate(col_spec)
-                 if char in _COL_CHARS]
+    positions = _tabular_col_positions(col_spec, line_offset)
     if excess_count > 0 and len(positions) > excess_count:
-        return positions[-excess_count:]
-    return positions
+        positions = positions[-excess_count:]
+    return list(dict.fromkeys(positions))
 
 
 def tabular_column_issues(
@@ -369,7 +400,8 @@ def tabular_column_issues(
         declared = count_tabular_cols(col_spec)
 
         depth = 1
-        end_line = index
+        end_line = -1
+        end_col = -1
         for row_index in range(index + 1, len(lines)):
             if cancelled is not None and cancelled():
                 return issues
@@ -379,34 +411,50 @@ def tabular_column_issues(
                     depth += 1 if match.group(1) == "begin" else -1
                     if depth <= 0:
                         end_line = row_index
+                        end_col = match.start()
                         break
             if end_line == row_index:
                 break
-        else:
-            end_line = len(lines) - 1
 
+        row_limit = end_line + 1 if end_line >= 0 else len(lines)
         any_mismatch = False
         max_actual = 0
         row_issues: list[dict] = []
-        for row in range(index + 1, end_line):
+        inner_depth = 0
+        for row in range(index + 1, row_limit):
             if cancelled is not None and cancelled():
                 return issues
             row_text = lines[row] if already_stripped else strip_latex_comments(lines[row])
+            if row == end_line and end_col >= 0:
+                row_text = row_text[:end_col]
             if not row_text.strip():
                 continue
-            if _RE_RULE.match(row_text):
+
+            if "\\begin" in row_text or "\\end" in row_text:
+                delta = 0
+                for match in _BEGIN_END_RE.finditer(row_text):
+                    delta += 1 if match.group(1) == "begin" else -1
+                if inner_depth > 0 or delta != 0 or "&" not in row_text:
+                    inner_depth = max(0, inner_depth + delta)
+                    continue
+            elif inner_depth > 0:
                 continue
-            if ("\\begin" in row_text or "\\end" in row_text) and (
-                    _RE_BEGIN_ENV.search(row_text) or _RE_END_ENV.search(row_text)):
+
+            stripped_rule = _strip_leading_rules(row_text)
+            if not stripped_rule.strip():
                 continue
-            # For classic tabular a line without ``&`` is often a caption or a
-            # command inside the environment.  tabularray rows, however, may
-            # legitimately be single-cell rows (``\SetCell{...} text \\``), so
-            # they must be counted.
-            if (env_name not in TBLR_ENVS
-                    and "&" not in row_text
-                    and not any(c in _COL_CHARS for c in row_text)):
-                continue
+            # For classic tabular a line without ``&`` or ``\\`` is often a
+            # caption or a command inside the environment.  tabularray rows,
+            # however, may legitimately be single-cell rows (``\SetCell{...}
+            # text \\``), so they must be counted.
+            if env_name not in TBLR_ENVS:
+                has_amp = "&" in stripped_rule
+                has_eol = (
+                    "\\\\" in stripped_rule
+                    and not stripped_rule.lstrip().startswith("\\\\")
+                )
+                if not has_amp and not has_eol:
+                    continue
             actual = count_row_cols(row_text)
             if actual > max_actual:
                 max_actual = actual
@@ -454,7 +502,7 @@ def tabular_column_issues(
                 "excess_positions": excess,
             })
 
-        index = end_line + 1
+        index = end_line + 1 if end_line >= 0 else len(lines)
 
     return issues
 

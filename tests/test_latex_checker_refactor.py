@@ -17,6 +17,11 @@ from editor.latex_support import LaTeXSupport
 
 
 class LatexCheckerRefactorTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PyQt6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
     def test_large_documents_do_not_start_live_checker_on_each_edit(self):
         checker = LaTeXChecker.__new__(LaTeXChecker)
         checker._enabled = True
@@ -209,6 +214,147 @@ class LatexCheckerRefactorTest(unittest.TestCase):
 \end{tikzpicture}"""
 
         self.assertEqual(_CheckWorker._check_tikz_semicolons_single(text), [])
+
+    def test_env_rename_survives_selection_replace_and_ignores_new_inner_env(self):
+        from editor.editor_widget import EditorWidget
+        from editor.lexers import set_lexer_by_extension
+
+        app = self.app
+        ed = EditorWidget()
+        set_lexer_by_extension(ed, ".tex")
+        ed.show()
+        app.processEvents()
+        try:
+            ed.setText("\\begin{tabular}{ll}\na & b \\\\\n\\end{tabular}\n")
+            app.processEvents()
+            ed.setCursorPosition(0, 10)
+            app.processEvents()
+            ed.setSelection(0, 7, 0, 14)
+            ed.replaceSelectedText("tabularx")
+            app.processEvents()
+            ed.setCursorPosition(1, 0)
+            app.processEvents()
+            self.assertIn("\\end{tabularx}", ed.text())
+
+            # Typing an incomplete inner environment inside document must not
+            # rename \end{document}.
+            ed.setText("\\begin{document}\n\\begin{}\n\\end{document}\n")
+            app.processEvents()
+            ed.setCursorPosition(1, 7)
+            app.processEvents()
+            ed.insert("itemize")
+            app.processEvents()
+            ed.setCursorPosition(2, 0)
+            app.processEvents()
+            self.assertIn("\\end{document}", ed.text())
+
+            # Selecting xltabular from autocomplete while renaming \begin{tabularx}
+            # must sync \end{tabularx} -> \end{xltabular} and NOT insert a
+            # duplicate \end{xltabular} under \begin{xltabular}.
+            from editor.latex_support import LaTeXSupport
+            ed.setText(
+                "\\noindent\\begin{tabularx}{\\linewidth}{X ccccccccc}\n"
+                "1 & 2 & 3 & 4 & 5 & 6 & 7 & 8 & 9 & 10 \\\\\n"
+                "\\end{tabularx}\n"
+            )
+            app.processEvents()
+            ed.setCursorPosition(0, len("\\noindent\\begin{tabularx"))
+            app.processEvents()
+            ed.setSelection(0, len("\\noindent\\begin{"), 0, len("\\noindent\\begin{tabularx"))
+            ed.replaceSelectedText("xl")
+            app.processEvents()
+            LaTeXSupport.insert_environment(ed, "xltabular")
+            app.processEvents()
+            text_after = ed.text()
+            self.assertIn("\\noindent\\begin{xltabular}{\\linewidth}{X ccccccccc}", text_after)
+            self.assertEqual(text_after.count("\\end{xltabular}"), 1)
+            self.assertNotIn("\\end{tabularx}", text_after)
+
+            # Pressing Return at the end of the renamed line must not insert
+            # another \end{xltabular} below \begin{xltabular}.
+            from PyQt6.QtCore import Qt
+            from PyQt6.QtTest import QTest
+            ed.setCursorPosition(0, len(ed.text(0).rstrip("\r\n")))
+            app.processEvents()
+            QTest.keyClick(ed, Qt.Key.Key_Return)
+            app.processEvents()
+            self.assertEqual(ed.text().count("\\end{xltabular}"), 1)
+        finally:
+            ed.deleteLater()
+            app.processEvents()
+
+    def test_live_tabular_indicators_update_on_edit_and_ignore_other_files(self):
+        import time
+        from editor.editor_widget import INDICATOR_LATEX_COL, EditorWidget
+        from editor.lexers import set_lexer_by_extension
+
+        app = self.app
+        ed = EditorWidget()
+        ed.file_path = Path("/tmp/current.tex")
+        set_lexer_by_extension(ed, ".tex")
+        ed.show()
+        app.processEvents()
+        try:
+            # Too many 'l's: 4 declared vs 3 used -> excess 'l' underlined quickly
+            ed.setText("\\begin{tabular}{llll}\na & b & c \\\\\n\\end{tabular}\n")
+            deadline = time.time() + 1.0
+            pos_fourth_l = ed.positionFromLineIndex(0, 19)
+            while time.time() < deadline:
+                app.processEvents()
+                if ed.indicatorValueAt(INDICATOR_LATEX_COL, pos_fourth_l):
+                    break
+                time.sleep(0.02)
+            self.assertEqual(ed.indicatorValueAt(INDICATOR_LATEX_COL, pos_fourth_l), 1)
+
+            # Too few 'l's: 2 declared vs 3 used -> excess '& c \\' underlined
+            ed.setText("\\begin{tabular}{ll}\na & b & c \\\\\n\\end{tabular}\n")
+            deadline = time.time() + 1.0
+            pos_second_amp = ed.positionFromLineIndex(1, 6)
+            while time.time() < deadline:
+                app.processEvents()
+                if ed.indicatorValueAt(INDICATOR_LATEX_COL, pos_second_amp):
+                    break
+                time.sleep(0.02)
+            self.assertEqual(ed.indicatorValueAt(INDICATOR_LATEX_COL, pos_second_amp), 1)
+            self.assertEqual(ed.indicatorValueAt(INDICATOR_LATEX_COL, pos_fourth_l), 0)
+
+            # Issues belonging to another project file must not paint indicators
+            ed._latex_checker._apply_tabular_indicators([{
+                "file": Path("/tmp/other.tex"),
+                "line": 1,
+                "highlight_start": 0,
+                "highlight_end": 5,
+            }])
+            self.assertEqual(
+                ed.indicatorValueAt(INDICATOR_LATEX_COL, ed.positionFromLineIndex(1, 0)),
+                0,
+            )
+
+            # Large document (> _LIVE_CHECK_MAX_BYTES) must still update the
+            # local table around the cursor live without blocking on full scan.
+            filler = "% filler line for large document test\n" * 30000
+            table_line = filler.count("\n")
+            large_text = (
+                filler
+                + "\\noindent\\begin{tabularx}{\\linewidth}{X cccccccccc}\n"
+                + "1 & 2 & 3 & 4 & 5 & 6 & 7 & 8 & 9 & 10 \\\\\n"
+                + "\\end{tabularx}\n"
+            )
+            ed.setText(large_text)
+            ed.setCursorPosition(table_line, len("\\noindent\\begin{tabularx}{\\linewidth}{X cccccccccc"))
+            app.processEvents()
+            deadline = time.time() + 1.0
+            pos_excess = ed.positionFromLineIndex(table_line, len("\\noindent\\begin{tabularx}{\\linewidth}{X ccccccccc"))
+            while time.time() < deadline:
+                app.processEvents()
+                if ed.indicatorValueAt(INDICATOR_LATEX_COL, pos_excess):
+                    break
+                time.sleep(0.02)
+            self.assertEqual(ed.indicatorValueAt(INDICATOR_LATEX_COL, pos_excess), 1)
+        finally:
+            ed._latex_checker.stop()
+            ed.deleteLater()
+            app.processEvents()
 
 
 if __name__ == "__main__":

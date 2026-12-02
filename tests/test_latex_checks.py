@@ -126,6 +126,37 @@ class TabularAndTikzTest(unittest.TestCase):
     def test_tblr_x_column_options_are_not_counted_as_columns(self):
         self.assertEqual(count_tabular_cols("|l|X[c]|X[2,m]|"), 3)
 
+    def test_tabular_row_after_leading_hline_is_checked(self):
+        text = "\\begin{tabular}{llll}\n\\hline a & b & c \\\\\n\\end{tabular}"
+        issues = tabular_column_issues(text)
+        self.assertEqual(len(issues), 1)
+        self.assertEqual(issues[0]["excess_positions"], [19])
+
+    def test_tabular_unclosed_and_inline_end_rows_are_checked(self):
+        unclosed = "\\begin{tabular}{ll}\na & b & c \\\\"
+        issues_unclosed = tabular_column_issues(unclosed)
+        self.assertTrue(any(i["line"] == 1 and i.get("highlight_start", -1) >= 0
+                            for i in issues_unclosed))
+
+        inline_end = "\\begin{tabular}{ll}\na & b & c \\\\ \\end{tabular}"
+        issues_inline = tabular_column_issues(inline_end)
+        self.assertTrue(any(i["line"] == 1 and i.get("highlight_start", -1) >= 0
+                            for i in issues_inline))
+
+    def test_tabular_single_col_numeric_row_checked_and_caption_ignored(self):
+        text = "\\begin{tabular}{ll}\n\\caption{Title}\n123 \\\\\n\\end{tabular}"
+        issues = tabular_column_issues(text)
+        self.assertEqual(len(issues), 1)
+        self.assertIn("1 colonna/e di troppo", issues[0]["msg"])
+
+    def test_excess_col_positions_ignores_braced_length_and_modifiers(self):
+        from core.latex_checks import excess_col_positions
+        spec = r"l>{\centering}lp{2cm}"
+        # 3 columns at offsets 0 ('l'), 14 ('l'), 15 ('p'); letters inside
+        # {\centering} and {2cm} must not be treated as column characters.
+        self.assertEqual(excess_col_positions(spec, 0, excess_count=1), [15])
+        self.assertEqual(excess_col_positions(spec, 0, excess_count=0), [0, 14, 15])
+
     def test_tikz_semicolon_issues_is_pure(self):
         text = "\\begin{tikzpicture}\n\\draw (0,0) -- (1,1)\n\\end{tikzpicture}"
         issues = tikz_semicolon_issues(text)

@@ -231,6 +231,19 @@ class LatexMenuManager:
             tr("latex_menu.external_tools", default="ChkTeX / lacheck / latexindent…"),
             lambda: self._mw._show_latex_external_tools(),
         )
+        chktex_auto = QAction(
+            tr("latex_menu.chktex_background",
+               default="ChkTeX automatico al salvataggio"),
+            s,
+        )
+        chktex_auto.setCheckable(True)
+        from config.settings import Settings
+        chktex_auto.setChecked(bool(
+            Settings.instance().get("latex/chktex_background", False)))
+        chktex_auto.toggled.connect(
+            lambda checked: Settings.instance().set(
+                "latex/chktex_background", checked))
+        s.addAction(chktex_auto)
         s.addSeparator()
         aux = s.addMenu(tr("latex_menu.auxiliary_tools", default="Indici e glossari"))
         self._act(aux, r"\makeindex", lambda: self._insert(r"\makeindex" + "\n"))

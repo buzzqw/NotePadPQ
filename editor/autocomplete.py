@@ -19,10 +19,12 @@ Uso:
 from __future__ import annotations
 
 import json
+import os
 import re
 from array import array
 from bisect import bisect_left
 from enum import IntFlag, auto
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PyQt6.Qsci import QsciAPIs, QsciScintilla
@@ -2699,28 +2701,145 @@ class AutoCompleteManager(QObject):
 
     def _complete_file_paths(self, cmd: str, prefix: str = "",
                              key: tuple | None = None) -> bool:
-        """Popup con i file nella directory del documento corrente."""
+        """Popup con i file del progetto, relativi alla radice LaTeX.
+
+        I percorsi sono relativi alla radice perché è la directory usata come
+        ``cwd`` della build, quindi è così che TeX li risolve anche quando si
+        sta modificando un capitolo in una sottocartella.  Per
+        ``\\includegraphics`` vengono aggiunte anche le directory dichiarate
+        da ``\\graphicspath``.  Le sottocartelle sono esplorate fino a due
+        livelli, con un tetto sulle voci per non bloccare la UI.
+        """
         ed = self._editor
         if not ed.file_path:
             return False
 
-        base_dir = ed.file_path.parent
-        if cmd == "includegraphics":
-            exts = {".png", ".jpg", ".jpeg", ".pdf", ".eps", ".svg"}
+        if cmd == "bib":
+            exts = {".bib"}
+        elif cmd == "includegraphics":
+            exts = {".png", ".jpg", ".jpeg", ".pdf", ".eps", ".svg",
+                    ".webp", ".bmp", ".gif", ".tif", ".tiff"}
         else:
             exts = {".tex", ".sty", ".cls"}
 
-        try:
-            files = [
-                f.name for f in base_dir.iterdir()
-                if f.is_file() and f.suffix.lower() in exts
-            ]
-        except OSError:
+        root = self._completion_project_root(ed)
+        base_dir = (
+            root.parent if root.parent.is_dir()
+            else Path(ed.file_path).parent
+        )
+        dirs: list[tuple[Path, str]] = [(base_dir, "")]
+        if cmd == "includegraphics":
+            dirs.extend(self._completion_graphics_dirs(ed, root))
+        files = self._list_completion_files(base_dir, dirs, exts)
+        if not files:
             return False
-        files = self._sort_by_usage(sorted(files), "file")
+        files = self._sort_by_usage(files, "file")
         return self._show_filtered_context(
             key or ("brace", cmd), 4, files, prefix
         )
+
+    @staticmethod
+    def _completion_project_root(editor) -> Path:
+        """Radice LaTeX del file, con fallback alla sua directory."""
+        path = Path(editor.file_path)
+        try:
+            from core.latex_project import LatexProjectContext
+            return LatexProjectContext(path).root
+        except Exception:
+            return path
+
+    @staticmethod
+    def _completion_graphics_dirs(editor, root: Path) -> list[tuple[Path, str]]:
+        """Directory extra di ``\\graphicspath`` non già coperte dalla root."""
+        from core.latex_project import read_cached_text
+        from core.latex_references import graphicspath_dirs
+
+        root = Path(root)
+        root_dir = root.parent
+        try:
+            content = (
+                editor.text()
+                if Path(editor.file_path) == root
+                else read_cached_text(root)
+            )
+        except (OSError, RuntimeError):
+            content = ""
+        result: list[tuple[Path, str]] = []
+        for declared in graphicspath_dirs(content):
+            directory = (root_dir / declared).expanduser()
+            try:
+                directory = directory.resolve()
+            except OSError:
+                continue
+            if not directory.is_dir():
+                continue
+            try:
+                relative = directory.relative_to(root_dir)
+            except ValueError:
+                relative = None
+            if relative is not None and len(relative.parts) <= 2:
+                # Già raggiunta dalla scansione della radice.
+                continue
+            prefix = (
+                relative.as_posix() if relative is not None
+                else declared.rstrip("/")
+            ).rstrip("/") + "/"
+            result.append((directory, prefix))
+        return result
+
+    @staticmethod
+    def _list_completion_files(root_dir: Path, dirs: list[tuple[Path, str]],
+                               exts: set[str], max_depth: int = 2,
+                               max_entries: int = 1200) -> list[str]:
+        """Elenca i file ammessi, come percorsi relativi alla radice."""
+        skip_dirs = {
+            ".git", ".hg", ".svn", "__pycache__", ".venv", "venv",
+            "node_modules", ".mypy_cache", ".ruff_cache", ".pytest_cache",
+            ".idea", ".vscode",
+        }
+        try:
+            root_dir = root_dir.resolve()
+        except OSError:
+            pass
+        results: list[str] = []
+        seen: set[str] = set()
+        for base, prefix in dirs:
+            try:
+                base = base.resolve()
+            except OSError:
+                continue
+            for current, subdirs, filenames in os.walk(base):
+                current_path = Path(current)
+                try:
+                    depth = len(current_path.relative_to(root_dir).parts)
+                except ValueError:
+                    try:
+                        depth = len(current_path.relative_to(base).parts)
+                    except ValueError:
+                        depth = 0
+                if depth >= max_depth:
+                    subdirs[:] = []
+                subdirs[:] = sorted(
+                    name for name in subdirs
+                    if not name.startswith(".") and name not in skip_dirs
+                )
+                for name in filenames:
+                    if Path(name).suffix.lower() not in exts:
+                        continue
+                    if current_path == base:
+                        item = f"{prefix}{name}"
+                    else:
+                        item = (
+                            f"{prefix}"
+                            f"{current_path.relative_to(base).as_posix()}/{name}"
+                        )
+                    if item in seen:
+                        continue
+                    seen.add(item)
+                    results.append(item)
+                    if len(results) >= max_entries:
+                        return results
+        return results
 
     def _complete_packages(self, prefix: str = "",
                            key: tuple | None = None) -> bool:

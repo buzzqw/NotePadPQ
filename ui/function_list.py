@@ -421,7 +421,47 @@ def reload_presets() -> None:
     _load_json_presets()
 
 
-def _get_parser(editor: EditorWidget) -> _Parser | None:
+_LATEX_INCLUDE_RE = re.compile(
+    r"\\(?:input|include|subfile|import|subimport|includefrom|subinputfrom)\b"
+)
+
+
+def _is_multifile_latex(editor: EditorWidget, text: str = "") -> bool:
+    """True se il documento fa parte di un progetto LaTeX con inclusioni.
+
+    Il preset ``latex.json`` è volutamente un parser regex a file singolo: su
+    un progetto con ``\\input``/``\\include`` non vede i capitoli e non fa
+    comment-stripping. In quel caso l'Outline deve usare ``_LaTeXParser`` e il
+    worker di progetto.
+    """
+    path = getattr(editor, "file_path", None)
+    if not path:
+        return False
+    try:
+        from core.latex_project import LatexProjectContext
+        context = LatexProjectContext(path)
+    except Exception:
+        return False
+    try:
+        if context.root != _Path(path).resolve():
+            return True
+    except OSError:
+        pass
+    if _LATEX_INCLUDE_RE.search(text or ""):
+        # Un \input commentato non deve forzare il parser di progetto.
+        from core.latex_parser import strip_latex_comments
+        if _LATEX_INCLUDE_RE.search(strip_latex_comments(text)):
+            return True
+    try:
+        from core.latex_project import read_cached_text_stripped
+        return bool(_LATEX_INCLUDE_RE.search(
+            read_cached_text_stripped(context.root)))
+    except OSError:
+        return False
+
+
+def _get_parser(editor: EditorWidget,
+                text: str = "") -> _Parser | None:
     """Individua il parser giusto per l'editor."""
     lang = ""
 
@@ -448,12 +488,21 @@ def _get_parser(editor: EditorWidget) -> _Parser | None:
 
     # 3. Controlla se il preset JSON è abilitato
     from config.settings import Settings as _S
+    settings = _S.instance()
     disabled = set(
         k.strip() for k in
-        (_S.instance().get("function_list/disabled_presets") or "").split(",")
+        (settings.get("function_list/disabled_presets") or "").split(",")
         if k.strip()
     )
     if lang in _JSON_PRESETS and lang not in disabled:
+        # Per un progetto LaTeX con inclusioni il parser di progetto segue
+        # \input e ignora i commenti: è la scelta più utile. Il preset resta
+        # attivo per i documenti singoli (più veloce) e come rollback.
+        prefer_project = bool(settings.get(
+            "function_list/latex_prefer_project_parser", True))
+        if (lang == "latex" and prefer_project
+                and lang in _PARSERS and _is_multifile_latex(editor, text)):
+            return _PARSERS[lang]
         return _JSON_PRESETS[lang]
 
     # 4. Fallback al parser built-in
@@ -850,7 +899,11 @@ class _FunctionListPanel(QWidget):
             self._info.setText(tr("function_list.no_editor"))
             return
 
-        parser = _get_parser(editor)
+        # Snapshot per il parser: text() evita la conversione dei line ending
+        # fatta da get_content(), che duplica inutilmente tutto il documento.
+        # Serve anche a _get_parser per riconoscere i progetti multi-file.
+        text = editor.text()
+        parser = _get_parser(editor, text)
         if not parser:
             self._model.clear()
             self._info.setText("Linguaggio non supportato")
@@ -859,9 +912,6 @@ class _FunctionListPanel(QWidget):
             self._model.appendRow(item)
             return
 
-        # Snapshot per il parser: text() evita la conversione dei line ending
-        # fatta da get_content(), che duplica inutilmente tutto il documento.
-        text = editor.text()
         is_hier = (isinstance(parser, _JsonParser) and parser._hierarchical) \
                   or isinstance(parser, self._HIERARCHICAL_PARSERS)
         self._cancel_parse_worker()

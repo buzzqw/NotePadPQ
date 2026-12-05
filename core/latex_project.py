@@ -95,6 +95,20 @@ _TEX_PROGRAM_RE = re.compile(
     r"(?P<program>[A-Za-z0-9_.-]+)[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
+# `% !BIB program = biber` seleziona il backend bibliografico. LaTeX-Workshop
+# accetta solo i due valori realmente supportati; qui li normalizziamo e
+# lasciamo che il chiamante usi il rilevamento euristico come fallback.
+_BIB_PROGRAM_RE = re.compile(
+    r"^[ \t]*%[ \t]*!BIB[ \t]+program[ \t]*=[ \t]*"
+    r"(?P<program>bibtex|biber)[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+# `% !TEX spellcheck = it_IT`: la lingua del correttore per il documento.
+_SPELLCHECK_RE = re.compile(
+    r"^[ \t]*%[ \t]*!TEX[ \t]+spellcheck[ \t]*=[ \t]*"
+    r"(?P<language>[A-Za-z][A-Za-z0-9_-]*)[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
 _ENCODING_ALIASES = {
     "utf8": "utf-8",
     "latin1": "latin-1",
@@ -150,6 +164,39 @@ def detect_latex_program(content: str | None) -> str | None:
     if program.endswith(".exe"):
         program = program[:-4]
     return program or None
+
+
+def detect_bibliography_program(content: str | None) -> str | None:
+    """Restituisce ``bibtex``/``biber`` dal commento ``!BIB program``.
+
+    Il commento magico ha la precedenza sul rilevamento euristico basato su
+    ``\\usepackage{biblatex}``; come per gli altri marker si guarda solo
+    l'inizio del file e il primo valore valido vince.
+    """
+    if not content:
+        return None
+    match = _BIB_PROGRAM_RE.search(content[:4096])
+    if match is None:
+        return None
+    return match.group("program").strip().lower() or None
+
+
+def detect_spellcheck_language(content: str | None) -> str | None:
+    """Restituisce la lingua richiesta da ``% !TEX spellcheck = it_IT``.
+
+    Il valore è normalizzato al codice base usato dai backend del correttore
+    (``it_IT`` → ``it``, ``en-GB`` → ``en``). Un valore assente o non
+    riconoscibile restituisce ``None``, così il chiamante mantiene la lingua
+    globale.
+    """
+    if not content:
+        return None
+    match = _SPELLCHECK_RE.search(content[:4096])
+    if match is None:
+        return None
+    language = match.group("language").strip().lower()
+    base = re.split(r"[_-]", language, maxsplit=1)[0]
+    return base or None
 
 
 def _read_text(path: Path) -> str:
@@ -580,8 +627,10 @@ __all__ = [
     "LatexProjectContext",
     "LatexSourceCache",
     "collect_included_files",
+    "detect_bibliography_program",
     "detect_latex_program",
     "detect_source_encoding",
+    "detect_spellcheck_language",
     "expected_pdf_path",
     "get_output_directory",
     "invalidate_cached_text",

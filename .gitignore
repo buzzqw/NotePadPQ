@@ -84,6 +84,17 @@ tests/*
 !tests/test_latex_references.py
 !tests/test_cwl.py
 !tests/test_autocomplete_popup.py
+!tests/test_autocomplete_file_paths.py
+!tests/test_editor_cite_hover.py
+!tests/test_editor_image_hover.py
+!tests/test_editor_ref_hover.py
+!tests/test_latex_artifacts.py
+!tests/test_latex_bib_metadata.py
+!tests/test_latex_magic_bib_spellcheck.py
+!tests/test_latex_lint.py
+!tests/test_latex_math.py
+!tests/test_latex_quickfixes.py
+!tests/test_project_watcher.py
 !tests/test_latex_parser.py
 !tests/test_bibtex_parser.py
 !tests/test_latex_integration.py

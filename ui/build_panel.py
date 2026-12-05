@@ -37,6 +37,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
@@ -288,6 +289,7 @@ class BuildPanel(QWidget):
         self._running_workers: dict[str, bool] = {}
         self._build_errors: list[dict] = []
         self._checker_errors: list[dict] = []
+        self._lint_errors: list[dict] = []
         self._last_build_root = None
         self._bound_checker = None
         self._bound_editor = None
@@ -469,6 +471,10 @@ class BuildPanel(QWidget):
         self._error_tree.setColumnWidth(2, 250)
         self._error_tree.setColumnWidth(3, 60)
         self._error_tree.itemDoubleClicked.connect(self._on_error_clicked)
+        self._error_tree.setContextMenuPolicy(
+            Qt.ContextMenuPolicy.CustomContextMenu)
+        self._error_tree.customContextMenuRequested.connect(
+            self._show_error_menu)
 
         self._task_widget = _TaskTab(self._mw)
         QTimer.singleShot(0, self._refresh_button_labels)
@@ -694,9 +700,7 @@ class BuildPanel(QWidget):
                     list(getattr(self._bound_checker, "_last_issues", [])))
             except (RuntimeError, TypeError):
                 self._bound_checker = None
-        self._render_errors(self._build_errors + self._checker_errors)
-        self.error_count_changed.emit(
-            len(self._build_errors) + len(self._checker_errors))
+        self._refresh_error_list()
 
     def _on_checker_issues(self, issues: list[dict]) -> None:
         self._checker_errors = [
@@ -708,9 +712,39 @@ class BuildPanel(QWidget):
             }
             for issue in issues
         ]
-        self._render_errors(self._build_errors + self._checker_errors)
-        self.error_count_changed.emit(
-            len(self._build_errors) + len(self._checker_errors))
+        self._refresh_error_list()
+
+    def set_lint_errors(self, path, diagnostics) -> None:
+        """Sostituisce i diagnostici ChkTeX del file indicato."""
+        from core.latex_lint import diagnostics_to_errors
+
+        try:
+            key = str(Path(path).resolve())
+        except OSError:
+            key = str(path)
+
+        def same_file(error: dict) -> bool:
+            try:
+                return str(Path(error.get("file", "")).resolve()) == key
+            except OSError:
+                return False
+
+        self._lint_errors = [
+            error for error in self._lint_errors if not same_file(error)
+        ]
+        self._lint_errors.extend(diagnostics_to_errors(path, diagnostics))
+        self._refresh_error_list()
+
+    def clear_lint_errors(self) -> None:
+        self._lint_errors = []
+        self._refresh_error_list()
+
+    def _refresh_error_list(self) -> None:
+        errors = (
+            self._build_errors + self._checker_errors + self._lint_errors
+        )
+        self._render_errors(errors)
+        self.error_count_changed.emit(len(errors))
 
     def _populate_profile_combo(self, path) -> None:
         """Mostra anche i profili definiti nel progetto corrente."""
@@ -918,7 +952,7 @@ class BuildPanel(QWidget):
         if success:
             # Gli errori del build precedente non devono sopravvivere a una build riuscita.
             self._build_errors = []
-            self._render_errors(self._checker_errors)
+            self._refresh_error_list()
             pdf_path = self._find_generated_pdf(run_id)
             if pdf_path:
                 mw = self.window()
@@ -997,18 +1031,90 @@ class BuildPanel(QWidget):
         pdf = Path(str(path)).with_suffix(".pdf")
         return pdf if pdf.exists() else None
 
-    def _clean_aux_files(self, pdf_path) -> None:
+    def _clean_aux_files(self, pdf_path, extra_bases=None,
+                         notify_empty: bool = False) -> list[str]:
         from config.settings import Settings
         from core.build_manager import clean_aux_files
         keep_synctex = Settings.instance().get("build/keep_synctex", True)
         base = pdf_path.with_suffix("")
-        removed = clean_aux_files(base, keep_synctex=keep_synctex)
+        removed = clean_aux_files(
+            base, keep_synctex=keep_synctex, extra_bases=extra_bases
+        )
         if removed:
             self._output.appendHtml(
                 '<span style="color:#858585">\U0001f9f9 '
                 f'{tr("build_panel.aux_cleaned", n=len(removed), files=", ".join(removed))}'
                 '</span>'
             )
+        elif notify_empty:
+            self._output.appendHtml(
+                '<span style="color:#858585">\U0001f9f9 '
+                f'{tr("build_panel.aux_none", default="No auxiliary files to remove.")}'
+                '</span>'
+            )
+        return removed
+
+    def clean_aux_for_current(self) -> int:
+        """Pulisce gli ausiliari del progetto corrente (comando manuale).
+
+        A differenza della pulizia automatica dopo la build, non richiede che
+        il PDF esista: serve proprio dopo una compilazione fallita, quando gli
+        ``.aux`` corrotti restano sul disco. Vengono inclusi anche gli
+        ausiliari dei capitoli caricati con ``\\include``.
+        """
+        editor = None
+        mw = self.window()
+        if hasattr(mw, "_tab_manager"):
+            editor = mw._tab_manager.current_editor()
+        path = getattr(editor, "file_path", None) if editor else None
+        if not path:
+            return 0
+        try:
+            from core.latex_project import (
+                LatexProjectContext,
+                expected_pdf_path,
+            )
+            context = LatexProjectContext(path)
+            profile_name = self._bm.get_profile_for_file(context.root)
+            profile = {}
+            if profile_name:
+                profile = (
+                    self._bm.get_project_profiles(context.root).get(
+                        profile_name, {})
+                    or self._bm.get_profiles().get(profile_name, {})
+                )
+            output_ref = (
+                profile.get("output_directory") or profile.get("output_dir")
+            )
+            pdf = expected_pdf_path(context.root, output_ref or None)
+            extra = [
+                include.with_suffix("")
+                for include in context.included_files()
+                if include.suffix.lower() in {".tex", ".ltx", ".latex"}
+                and include != context.root
+            ]
+            # Il .fls elenca anche i sorgenti caricati da macro custom che lo
+            # scanner statico non vede: i loro .aux vanno puliti ugualmente.
+            fls_path = pdf.with_suffix(".fls")
+            if fls_path.is_file():
+                from core.latex_artifacts import parse_fls
+                for source in parse_fls(
+                        fls_path, base_dir=context.root.parent).inputs:
+                    if (source.suffix.lower() in {".tex", ".ltx", ".latex"}
+                            and source != context.root):
+                        base = source.with_suffix("")
+                        if base not in extra:
+                            extra.append(base)
+            if pdf.parent != context.root.parent:
+                # Gli ausiliari possono essere rimasti accanto al sorgente
+                # prima di configurare una output directory dedicata.
+                extra.append(context.root.with_suffix(""))
+        except Exception:
+            pdf = Path(str(path)).with_suffix(".pdf")
+            extra = []
+        return len(self._clean_aux_files(
+            pdf, extra_bases=extra, notify_empty=True
+        ))
 
     def _clear_output(self) -> None:
         self._output.clear()
@@ -1080,7 +1186,7 @@ class BuildPanel(QWidget):
         if run_id != self._current_run_id:
             return
         self._build_errors = list(errors)
-        self._render_errors(self._build_errors + self._checker_errors)
+        self._refresh_error_list()
 
     def _render_errors(self, errors: list[dict]) -> None:
         self._error_tree.clear()
@@ -1102,6 +1208,9 @@ class BuildPanel(QWidget):
             if source == "LSP":
                 item.setForeground(3, QColor("#9cdcfe"))
                 item.setToolTip(3, "LSP Diagnostic")
+            elif source == "ChkTeX":
+                item.setForeground(3, QColor("#c586c0"))
+                item.setToolTip(3, "ChkTeX Quick Fix")
 
         self._current_error_idx = -1
         has_errors = self._error_tree.topLevelItemCount() > 0
@@ -1131,6 +1240,75 @@ class BuildPanel(QWidget):
             "padding: 2px 8px; font-size: 11px; "
             "background: #3a1e1e; color: #f44747; border-top: 1px solid #3c3c3c;"
         )
+
+    def _quick_fix_for_error(self, error: dict):
+        """Quick Fix per un errore ChkTeX, se è nel file attualmente aperto."""
+        from core.latex_external_tools import LatexDiagnostic
+        from core.latex_quickfixes import quick_fix_for
+
+        editor = self._mw._tab_manager.current_editor()
+        if editor is None or not getattr(editor, "file_path", None):
+            return None
+        try:
+            if (Path(error.get("file", "")).resolve()
+                    != Path(editor.file_path).resolve()):
+                return None
+        except OSError:
+            return None
+        line_no = int(error.get("line", 0)) - 1
+        if line_no < 0 or line_no >= editor.lines():
+            return None
+        diagnostic = LatexDiagnostic(
+            file=error.get("file"),
+            line=error.get("line"),
+            column=error.get("column"),
+            message=error.get("message", ""),
+            severity=error.get("severity", "warning"),
+            source="chktex",
+            code=error.get("code"),
+        )
+        return quick_fix_for(diagnostic, editor.text(line_no))
+
+    def _apply_quick_fix(self, error: dict) -> None:
+        fix = self._quick_fix_for_error(error)
+        editor = self._mw._tab_manager.current_editor()
+        if fix is None or editor is None:
+            return
+        line_no = int(error.get("line", 0)) - 1
+        line = editor.text(line_no)
+        new_line = fix.apply(line)
+        editor.beginUndoAction()
+        try:
+            editor.setSelection(line_no, 0, line_no, len(line))
+            editor.replaceSelectedText(new_line)
+            editor.setModified(True)
+            editor.refresh_language_support(force_check=True)
+        finally:
+            editor.endUndoAction()
+        self._lint_errors = [
+            item for item in self._lint_errors
+            if not (
+                item.get("file") == error.get("file")
+                and item.get("line") == error.get("line")
+                and item.get("code") == error.get("code")
+            )
+        ]
+        self._refresh_error_list()
+        self._status_bar.setText(f"Correzione applicata: {fix.title}")
+
+    def _show_error_menu(self, position) -> None:
+        item = self._error_tree.itemAt(position)
+        if item is None:
+            return
+        error = item.data(0, Qt.ItemDataRole.UserRole)
+        if not error or error.get("source") != "ChkTeX":
+            return
+        menu = QMenu(self._error_tree)
+        action = menu.addAction(
+            tr("build_panel.quick_fix", default="Applica correzione"))
+        action.setEnabled(self._quick_fix_for_error(error) is not None)
+        action.triggered.connect(lambda: self._apply_quick_fix(error))
+        menu.exec(self._error_tree.viewport().mapToGlobal(position))
 
     def _on_error_clicked(self, item: QTreeWidgetItem) -> None:
         err = item.data(0, Qt.ItemDataRole.UserRole)

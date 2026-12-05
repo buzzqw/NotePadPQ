@@ -608,6 +608,13 @@ class PreferencesDialog(QDialog):
             self._fl_preset_list.addItem(item)
 
         pl.addWidget(self._fl_preset_list)
+
+        self._fl_latex_project_cb = QCheckBox(
+            tr("pref.fl.latex_project_parser",
+               default="For multi-file LaTeX projects use the project parser"))
+        self._fl_latex_project_cb.setToolTip(
+            tr("tooltip.pref_function_list_latex_project"))
+        pl.addWidget(self._fl_latex_project_cb)
         vl.addWidget(grp_presets)
 
         # ── Pattern visibili (dinamico: si aggiorna con la selezione) ──────────
@@ -841,6 +848,8 @@ class PreferencesDialog(QDialog):
                 Qt.CheckState.Unchecked if lang in disabled_presets
                 else Qt.CheckState.Checked
             )
+        self._fl_latex_project_cb.setChecked(bool(
+            s.get("function_list/latex_prefer_project_parser", True)))
         # Function List — kinds nascosti per preset (carica PRIMA di selezionare)
         try:
             self._fl_hidden_kinds_draft = _json.loads(
@@ -987,6 +996,8 @@ class PreferencesDialog(QDialog):
             if item.checkState() == Qt.CheckState.Unchecked:
                 disabled.append(item.data(Qt.ItemDataRole.UserRole))
         s.set("function_list/disabled_presets", ",".join(disabled))
+        s.set("function_list/latex_prefer_project_parser",
+              self._fl_latex_project_cb.isChecked())
         # Function List — kinds nascosti: salva prima il preset correntemente mostrato
         if self._fl_current_lang and self._fl_kind_checks:
             hidden = [k for k, cb in self._fl_kind_checks.items() if not cb.isChecked()]

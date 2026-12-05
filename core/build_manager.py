@@ -1318,10 +1318,34 @@ class BuildManager(QObject):
     @staticmethod
     def detect_bibliography_backend(root_file: Path,
                                    current_content: str = "") -> str:
-        """Rileva il backend bibliografico usato da un progetto LaTeX."""
+        """Rileva il backend bibliografico usato da un progetto LaTeX.
+
+        Il commento magico ``% !BIB program = bibtex|biber`` ha la precedenza:
+        è una scelta esplicita dell'autore e non va indovinata dal codice.
+        """
         from core.latex_parser import strip_latex_comments
+        from core.latex_project import (
+            detect_bibliography_program,
+            read_cached_text,
+        )
+
+        try:
+            root_text = read_cached_text(Path(root_file))
+        except OSError:
+            root_text = ""
+
+        magic = detect_bibliography_program(current_content)
+        if magic is None:
+            magic = detect_bibliography_program(root_text)
+        if magic:
+            return magic
 
         texts = [current_content]
+        # Il chiamante passa il contenuto dell'editor, che quando si compila
+        # un capitolo non è il root: senza aggiungerlo qui il rilevamento
+        # euristico vedrebbe solo il capitolo.
+        if root_text and root_text != current_content:
+            texts.append(root_text)
         try:
             from core.latex_project import collect_included_files
             texts.extend(

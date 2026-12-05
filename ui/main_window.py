@@ -225,6 +225,27 @@ class MainWindow(QMainWindow):
         self._tab_manager: SplitViewManager = SplitViewManager(self)
         self._statusbar: StatusBar    = StatusBar(self)
         self._prev_editor: EditorWidget | None = None
+        # Sorveglianza dei file realmente letti dall'ultima build (.fls).
+        from core.project_watcher import ProjectWatcher
+        self._project_watcher = ProjectWatcher(self)
+        self._project_watcher.file_changed.connect(self._on_project_file_changed)
+        self._project_watch_roots: dict[str, Path] = {}
+        self._project_change_timer = QTimer(self)
+        self._project_change_timer.setSingleShot(True)
+        self._project_change_timer.timeout.connect(
+            self._trigger_build_on_file_change)
+        from core.build_manager import BuildManager
+        manager = BuildManager.instance()
+        manager.build_started.connect(self._remember_project_watch_root)
+        manager.build_done.connect(self._update_project_watch_from_build)
+        # Linter ChkTeX in background: debounce + un processo alla volta.
+        from core.latex_lint import ChkTexLintService
+        self._chktex_service = ChkTexLintService(self)
+        self._chktex_service.diagnostics_ready.connect(
+            self._on_chktex_diagnostics)
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._shutdown_project_watcher)
         self._sentence_focus_timer = QTimer(self)
         self._sentence_focus_timer.setSingleShot(True)
         self._sentence_focus_timer.setInterval(120)
@@ -1923,6 +1944,9 @@ class MainWindow(QMainWindow):
                                        checkable=True, checked=keep_synctex_checked)
         keep_synctex_act.setToolTip(tr("tooltip.build_keep_synctex_toggle"))
         m.addAction(keep_synctex_act)
+        clean_now_act = self._act("clean_aux_now", "", self.action_clean_aux_now)
+        clean_now_act.setToolTip(tr("tooltip.build_clean_aux_now"))
+        m.addAction(clean_now_act)
         self._sep(m)
         draft_checked = Settings.instance().get("build/draft_mode", False)
         draft_act = self._act("build_draft_mode_toggle", "", self._toggle_draft_mode,
@@ -1957,6 +1981,16 @@ class MainWindow(QMainWindow):
             checkable=True, checked=build_on_edit_checked)
         build_on_edit_act.setToolTip(tr("tooltip.build_trigger_on_edit"))
         m.addAction(build_on_edit_act)
+
+        file_change_checked = Settings.instance().get(
+            "build/trigger_on_file_change", False)
+        file_change_act = self._act(
+            "build_trigger_on_file_change", "",
+            self._toggle_build_on_file_change,
+            checkable=True, checked=file_change_checked)
+        file_change_act.setToolTip(
+            tr("tooltip.build_trigger_on_file_change"))
+        m.addAction(file_change_act)
 
         unified_checked = Settings.instance().get("build/unified_errors", True)
         unified_act = self._act("build_unified_errors", "", self._toggle_unified_errors,
@@ -2268,6 +2302,7 @@ class MainWindow(QMainWindow):
         if diag_panel is not None:
             diag_panel.set_context(editor)
         if editor is None:
+            self._update_project_watcher(None)
             if self._prev_editor is not None:
                 self._detach_latex_autobuild(self._prev_editor)
                 try:
@@ -2316,12 +2351,27 @@ class MainWindow(QMainWindow):
         editor.set_edge_column(Settings.instance().get("editor/edge_column", 0))
         if "view_typewriter" in self._actions:
             editor.set_typewriter_mode(self._actions["view_typewriter"].isChecked())
-        # Applica spell check se abilitato (il nuovo tab potrebbe non averlo ancora)
+        # Applica spell check se abilitato (il nuovo tab potrebbe non averlo
+        # ancora). `% !TEX spellcheck = it_IT` sceglie la lingua del singolo
+        # documento senza modificare l'impostazione globale, che resta il
+        # default per i file privi di commento magico.
         if Settings.instance().get("spellcheck/enabled", False):
-            if hasattr(editor, "set_spellcheck_enabled") and editor._spell_checker is None:
-                editor.set_spellcheck_enabled(
-                    True, Settings.instance().get("spellcheck/language", "it")
-                )
+            language = Settings.instance().get("spellcheck/language", "it")
+            path = getattr(editor, "file_path", None)
+            if path and path.suffix.lower() in {".tex", ".ltx", ".latex"}:
+                try:
+                    from core.latex_project import detect_spellcheck_language
+                    prefix = "\n".join(
+                        editor.text(index)
+                        for index in range(min(3, editor.lines()))
+                    )
+                    language = detect_spellcheck_language(prefix) or language
+                except Exception:
+                    pass
+            if (hasattr(editor, "set_spellcheck_enabled")
+                    and (editor._spell_checker is None
+                         or getattr(editor, "_spell_lang", language) != language)):
+                editor.set_spellcheck_enabled(True, language)
         # --- FINE AGGIUNTA ---
 
         # Aggiorna checkmark nel menu tipo file
@@ -2482,6 +2532,8 @@ class MainWindow(QMainWindow):
             editor.textChanged.connect(handler)
             self._schedule_latex_references_scan()
         self._attach_latex_autobuild(editor)
+        self._update_project_watcher(editor)
+        self._connect_chktex_lint(editor)
 
         # Se il tab appena selezionato aveva una modifica esterna in sospeso,
         # mostra ora il dialogo (non prima, per non disturbare mentre si
@@ -4922,6 +4974,24 @@ class MainWindow(QMainWindow):
         if hasattr(self, "_build_panel") and self._build_panel:
             self._build_panel.goto_prev_error()
 
+    def action_clean_aux_now(self) -> None:
+        """Pulisce subito gli ausiliari del progetto corrente."""
+        if not getattr(self, "_build_panel", None):
+            return
+        removed = self._build_panel.clean_aux_for_current()
+        if removed:
+            self.statusBar().showMessage(
+                tr("msg.aux_cleaned_status", n=removed,
+                   default="Removed {n} auxiliary files."),
+                4000,
+            )
+        else:
+            self.statusBar().showMessage(
+                tr("build_panel.aux_none",
+                   default="No auxiliary files to remove."),
+                3000,
+            )
+
     def _toggle_clean_aux_before(self, checked: bool) -> None:
         from config.settings import Settings
         Settings.instance().set("build/clean_aux_before_compile", checked)
@@ -5014,6 +5084,179 @@ class MainWindow(QMainWindow):
         BuildManager.instance().run(
             "build", editor, run_id=f"autoedit_{uuid4().hex[:8]}"
         )
+
+    # ── Sorveglianza progetti LaTeX (.fls) ───────────────────────────────────
+
+    def _update_project_watcher(self, editor) -> None:
+        """Sorveglia i file inclusi del progetto LaTeX corrente."""
+        watcher = getattr(self, "_project_watcher", None)
+        if watcher is None:
+            return
+        path = getattr(editor, "file_path", None) if editor else None
+        if not path or path.suffix.lower() not in {".tex", ".ltx", ".latex"}:
+            watcher.clear()
+            return
+        try:
+            from core.latex_project import LatexProjectContext
+            context = LatexProjectContext(path)
+            watcher.set_project(context.root, context.included_files())
+        except Exception:
+            watcher.clear()
+
+    def _remember_project_watch_root(self, run_id: str, _task: str) -> None:
+        """Ricorda la root della build prima che il contesto venga rilasciato."""
+        try:
+            from core.build_manager import BuildManager
+            context = BuildManager.instance().get_build_context(run_id)
+        except Exception:
+            context = None
+        root = getattr(context, "root", None) if context is not None else None
+        if root is not None:
+            self._project_watch_roots[run_id] = Path(root)
+
+    def _update_project_watch_from_build(self, run_id: str,
+                                         _success: bool, _message: str) -> None:
+        """Dopo una build, sostituisce la lista statica con gli INPUT del .fls."""
+        root = self._project_watch_roots.pop(run_id, None)
+        watcher = getattr(self, "_project_watcher", None)
+        if root is None or watcher is None:
+            return
+        editor = self._current_editor()
+        if (editor is None or not getattr(editor, "file_path", None)
+                or editor.file_path.suffix.lower() not in
+                {".tex", ".ltx", ".latex"}):
+            return
+        try:
+            from core.latex_project import LatexProjectContext
+            current_root = LatexProjectContext(editor.file_path).root
+        except Exception:
+            current_root = None
+        if current_root is None or current_root != root:
+            return
+        try:
+            from core.latex_artifacts import (
+                find_project_fls,
+                project_inputs_from_fls,
+            )
+            fls = find_project_fls(root)
+            if fls is None:
+                return
+            sources = project_inputs_from_fls(root, fls)
+        except Exception:
+            return
+        if sources:
+            watcher.set_project(root, sources)
+
+    def _on_project_file_changed(self, path: str) -> None:
+        """Un file del progetto è cambiato fuori dall'editor."""
+        from config.settings import Settings
+        if not Settings.instance().get("build/trigger_on_file_change", False):
+            return
+        editor = self._current_editor()
+        if (editor is None or not getattr(editor, "file_path", None)
+                or editor.file_path.suffix.lower() not in
+                {".tex", ".ltx", ".latex"}):
+            return
+        # Il salvataggio del file attivo è già gestito da trigger_on_save.
+        try:
+            if Path(path).resolve() == editor.file_path.resolve():
+                return
+        except OSError:
+            pass
+        delay = Settings.instance().get("build/trigger_on_edit_delay_ms", 900)
+        try:
+            delay = max(250, int(delay))
+        except (TypeError, ValueError):
+            delay = 900
+        self._project_change_timer.start(delay)
+
+    def _trigger_build_on_file_change(self) -> None:
+        from uuid import uuid4
+
+        from config.settings import Settings
+        from core.build_manager import BuildManager
+        if not Settings.instance().get("build/trigger_on_file_change", False):
+            return
+        editor = self._current_editor()
+        if (editor is None or not getattr(editor, "file_path", None)
+                or editor.file_path.suffix.lower() not in
+                {".tex", ".ltx", ".latex"}):
+            return
+        manager = BuildManager.instance()
+        if manager.is_running():
+            self._project_change_timer.start(250)
+            return
+        manager.run(
+            "build", editor, run_id=f"autofile_{uuid4().hex[:8]}"
+        )
+
+    def _toggle_build_on_file_change(self, checked: bool) -> None:
+        from config.settings import Settings
+        Settings.instance().set("build/trigger_on_file_change", checked)
+        if not checked:
+            self._project_change_timer.stop()
+
+    # ── ChkTeX in background ─────────────────────────────────────────────────
+
+    def _connect_chktex_lint(self, editor) -> None:
+        """Collega una sola volta il salvataggio del file al linter."""
+        if editor is None or getattr(editor, "_chktex_lint_connected", False):
+            return
+        editor._chktex_lint_connected = True
+        editor.save_finished.connect(
+            lambda ok, _error, ed=editor:
+            self._schedule_chktex_lint(ed) if ok else None)
+
+    def _schedule_chktex_lint(self, editor) -> None:
+        from config.settings import Settings
+        if not Settings.instance().get("latex/chktex_background", False):
+            return
+        path = getattr(editor, "file_path", None)
+        if not path or path.suffix.lower() not in {".tex", ".ltx", ".latex"}:
+            return
+        service = getattr(self, "_chktex_service", None)
+        if service is not None:
+            service.schedule(path)
+
+    def _on_chktex_diagnostics(self, path: str, diagnostics) -> None:
+        if diagnostics is None:
+            self.statusBar().showMessage(
+                tr("msg.chktex_unavailable",
+                   default="ChkTeX is not available: install chktex "
+                           "for automatic linting."),
+                5000,
+            )
+            return
+        panel = getattr(self, "_build_panel", None)
+        if panel is not None:
+            panel.set_lint_errors(path, diagnostics)
+        count = len(diagnostics)
+        errors = sum(
+            1 for diagnostic in diagnostics
+            if getattr(diagnostic, "severity", "") == "error"
+        )
+        if count:
+            self.statusBar().showMessage(
+                tr("msg.chktex_issues", count=count, errors=errors,
+                   default="ChkTeX: {count} warnings ({errors} errors)"),
+                4000,
+            )
+        else:
+            self.statusBar().showMessage(
+                tr("msg.chktex_clean", default="ChkTeX: no warnings"),
+                3000,
+            )
+
+    def _shutdown_project_watcher(self) -> None:
+        timer = getattr(self, "_project_change_timer", None)
+        if timer is not None:
+            timer.stop()
+        watcher = getattr(self, "_project_watcher", None)
+        if watcher is not None:
+            watcher.clear()
+        service = getattr(self, "_chktex_service", None)
+        if service is not None:
+            service.stop()
 
     def _toggle_unified_errors(self, checked: bool) -> None:
         from config.settings import Settings

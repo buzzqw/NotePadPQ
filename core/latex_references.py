@@ -213,6 +213,30 @@ def _iter_command_groups(code: str, names: Iterable[str], max_groups: int = 2):
             yield command, [(code[start:end], start) for start, end in groups]
 
 
+def _graphicspath_dirs_from_code(code: str) -> list[str]:
+    """Estrae le directory da un sorgente già mascherato nei commenti."""
+    dirs: list[str] = []
+    for _, argument, _ in _iter_group_commands(code, {"graphicspath"}):
+        for item in re.findall(r"\{([^{}]+)\}", argument):
+            item = item.strip()
+            if item and item not in dirs:
+                dirs.append(item)
+    return dirs
+
+
+def graphicspath_dirs(content: str | None) -> list[str]:
+    """Restituisce le directory dichiarate da ``\\graphicspath{{a/}{b/}}``.
+
+    I valori sono restituiti così come scritti nel documento (di norma
+    relativi alla radice); la risoluzione spetta al chiamante.  È usata dal
+    completamento dei percorsi e dall'hover delle immagini, che altrimenti
+    vedrebbero solo la directory del file corrente.
+    """
+    if not content:
+        return []
+    return _graphicspath_dirs_from_code(mask_latex_comments(content))
+
+
 def _resolve_candidates(base: Path, requested: str, extensions: tuple[str, ...]) -> Path | None:
     path = (base / requested.strip()).expanduser().resolve()
     candidates = [path]
@@ -257,12 +281,10 @@ def _parse_include_entries(path: Path, text: str) -> tuple[list[LatexInclude], l
                 ))
 
     graphics_dirs = [path.parent]
-    for _, argument, _ in _iter_group_commands(code, {"graphicspath"}):
-        graphics_dirs.extend(
-            (path.parent / item).resolve()
-            for item in re.findall(r"\{([^{}]+)\}", argument)
-            if item.strip()
-        )
+    graphics_dirs.extend(
+        (path.parent / item).resolve()
+        for item in _graphicspath_dirs_from_code(code)
+    )
 
     for command, groups in _iter_command_groups(code, _ASSET_COMMANDS):
         argument, argument_start = groups[-1]
@@ -394,4 +416,5 @@ __all__ = [
     "LatexInclude", "LatexLocation", "LatexReference", "LatexSection",
     "LatexReferencesAnalysis",
     "analyze_latex_project", "analyze_project", "scan_latex_project",
+    "graphicspath_dirs",
 ]

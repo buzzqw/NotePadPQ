@@ -72,6 +72,9 @@ _DEFAULTS: dict[str, Any] = {
     "build/keep_synctex":      True,
     "build/trigger_on_save":   False,
     "build/trigger_on_edit":   False,
+    # Ricompila quando un file realmente letto da TeX (.fls) cambia fuori
+    # dall'editor: capitoli inclusi, .bib, immagini locali.
+    "build/trigger_on_file_change": False,
     "build/trigger_on_edit_delay_ms": 900,
     "build/latex_auxiliary_auto": False,
     "build/respect_magic_program": True,   # `% !TeX program = ...` sceglie il motore
@@ -109,9 +112,16 @@ _DEFAULTS: dict[str, Any] = {
     "latex/env_usage_counts":  "{}",  # JSON: {env_name: count} per ordinare il popup \begin{
     "latex/cwl_directories":    [],    # directory .cwl aggiuntive, in ordine di precedenza
     "latex/completion_usage_counts": "{}",  # JSON: frequenza dei completamenti scelti
+    # Esegue ChkTeX in background dopo il salvataggio e mostra i risultati
+    # nel pannello Build, con Quick Fix sul menu contestuale.
+    "latex/chktex_background": False,
     # Function List
     "function_list/latex_hidden_kinds": "",  # CSV: "subsubsection,command" ecc.
     "function_list/disabled_presets":   "",  # CSV: preset JSON disabilitati
+    # Per i progetti LaTeX multi-file il parser di progetto (che segue \input)
+    # è più utile del preset JSON regex sul singolo file. False ripristina il
+    # comportamento storico, dove latex.json aveva sempre la precedenza.
+    "function_list/latex_prefer_project_parser": True,
     "function_list/hidden_kinds":       "{}",  # JSON: {lang: [hidden kinds]}
 }
 

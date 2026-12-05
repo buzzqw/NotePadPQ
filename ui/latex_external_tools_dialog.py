@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
     QDialogButtonBox,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPushButton,
     QTreeWidget,
     QTreeWidgetItem,
@@ -81,12 +82,19 @@ class LatexExternalToolsDialog(QDialog):
             button.clicked.connect(lambda _checked=False, op=operation: self._start(op))
             buttons.addWidget(button)
         buttons.addStretch()
+        self._fix_button = QPushButton("Applica correzione")
+        self._fix_button.setEnabled(False)
+        self._fix_button.clicked.connect(self._apply_fix)
+        buttons.addWidget(self._fix_button)
         layout.addLayout(buttons)
 
         self._tree = QTreeWidget()
         self._tree.setHeaderLabels(["Severità", "File", "Riga", "Colonna", "Messaggio"])
         self._tree.setAlternatingRowColors(True)
         self._tree.itemDoubleClicked.connect(self._navigate)
+        self._tree.itemSelectionChanged.connect(self._update_fix_button)
+        self._tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._tree.customContextMenuRequested.connect(self._show_context_menu)
         layout.addWidget(self._tree, 1)
 
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
@@ -153,6 +161,80 @@ class LatexExternalToolsDialog(QDialog):
         if not path.is_absolute() and self._editor.file_path:
             path = self._editor.file_path.parent / path
         self.navigate_requested.emit(path, diagnostic.line, max(0, (diagnostic.column or 1) - 1))
+
+    def _selected_diagnostic(self):
+        items = self._tree.selectedItems()
+        if not items:
+            return None
+        return items[0].data(0, Qt.ItemDataRole.UserRole)
+
+    def _fix_for_selected(self):
+        """Quick Fix per il diagnostico selezionato, se è nel file aperto."""
+        diagnostic = self._selected_diagnostic()
+        if diagnostic is None or diagnostic.line is None:
+            return None
+        path = getattr(self._editor, "file_path", None)
+        if path is None:
+            return None
+        source = Path(diagnostic.file) if diagnostic.file else Path(path)
+        if not source.is_absolute():
+            source = Path(path).parent / source
+        try:
+            if source.resolve() != Path(path).resolve():
+                return None
+        except OSError:
+            return None
+        line_no = int(diagnostic.line) - 1
+        if line_no < 0 or line_no >= self._editor.lines():
+            return None
+        from core.latex_quickfixes import quick_fix_for
+        return quick_fix_for(diagnostic, self._editor.text(line_no))
+
+    def _update_fix_button(self) -> None:
+        fix = self._fix_for_selected()
+        self._fix_button.setEnabled(fix is not None)
+        self._fix_button.setToolTip(
+            fix.title if fix is not None
+            else "Nessuna correzione automatica per questo avviso")
+
+    def _apply_fix(self) -> None:
+        items = self._tree.selectedItems()
+        if not items:
+            return
+        item = items[0]
+        diagnostic = item.data(0, Qt.ItemDataRole.UserRole)
+        fix = self._fix_for_selected()
+        if diagnostic is None or fix is None:
+            self._status.setText(
+                "Nessuna correzione automatica per questo avviso.")
+            return
+        line_no = int(diagnostic.line) - 1
+        line = self._editor.text(line_no)
+        new_line = fix.apply(line)
+        self._editor.beginUndoAction()
+        try:
+            self._editor.setSelection(line_no, 0, line_no, len(line))
+            self._editor.replaceSelectedText(new_line)
+            self._editor.setModified(True)
+            self._editor.refresh_language_support(force_check=True)
+        finally:
+            self._editor.endUndoAction()
+        index = self._tree.indexOfTopLevelItem(item)
+        if index >= 0:
+            self._tree.takeTopLevelItem(index)
+        self._status.setText(f"Correzione applicata: {fix.title}")
+        self._update_fix_button()
+
+    def _show_context_menu(self, position) -> None:
+        item = self._tree.itemAt(position)
+        if item is None:
+            return
+        self._tree.setCurrentItem(item)
+        menu = QMenu(self._tree)
+        action = menu.addAction("Applica correzione")
+        action.setEnabled(self._fix_for_selected() is not None)
+        action.triggered.connect(self._apply_fix)
+        menu.exec(self._tree.viewport().mapToGlobal(position))
 
     def closeEvent(self, event) -> None:
         if self._worker is not None and self._worker.isRunning():

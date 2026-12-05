@@ -66,6 +66,14 @@ _MATH_HOVER_CACHE: dict[tuple[str, str], object] = {}
 _MATH_HOVER_CACHE_MAX = 64
 _MATH_RENDER_LOCK = threading.Lock()
 
+# Formati che QImageReader è in grado di aprire (SVG incluso quando il plugin
+# QtSvg è disponibile). EPS non è supportato nativamente: evitare un popup
+# vuoto è meglio che mostrare un'anteprima assente.
+_HOVER_IMAGE_EXTENSIONS = (
+    ".png", ".jpg", ".jpeg", ".pdf", ".svg",
+    ".webp", ".bmp", ".gif", ".tif", ".tiff",
+)
+
 _MATH_PATTERNS: tuple[tuple[re.Pattern, int], ...] = (
     # Display formulas.  The environment patterns are single-line friendly;
     # multi-line content is reduced to its first row below.
@@ -3234,12 +3242,83 @@ class EditorWidget(QsciScintilla):
             return left == right
 
     def _semantic_hover_text(self, token: dict) -> str:
-        """Tooltip leggero: non legge file inclusi né l'intero progetto."""
-        kind = "Citation" if token["kind"] == "citation" else "Label"
+        """Tooltip semantico, con il numero compilato quando ``.aux`` esiste."""
+        key = _html_escape(token["key"])
+        if token["kind"] == "citation":
+            detail = self._citation_hover_detail(token["key"])
+            if detail:
+                return (
+                    f"<b>Citation:</b> {key}<br>"
+                    f"{detail}<br>"
+                    "Ctrl+clic per aprire la definizione"
+                )
+            return (
+                f"<b>Citation:</b> {key}<br>"
+                "Ctrl+clic per aprire la definizione"
+            )
+        detail = self._compiled_label_detail(token["key"])
+        if not detail:
+            return (
+                f"<b>Label:</b> {key}<br>"
+                "Ctrl+clic per aprire la definizione"
+            )
         return (
-            f"<b>{kind}:</b> {_html_escape(token['key'])}<br>"
+            f"<b>Label:</b> {key}<br>"
+            f"Compilato: <b>{detail}</b><br>"
             "Ctrl+clic per aprire la definizione"
         )
+
+    def _citation_hover_detail(self, key: str) -> str:
+        """Autore, anno e titolo dell'entry BibTeX citata, se disponibili."""
+        if not self.file_path:
+            return ""
+        try:
+            from core.latex_bib_metadata import bibtex_metadata_for
+            metadata = bibtex_metadata_for(self.file_path).get(key)
+        except Exception:
+            return ""
+        if not metadata:
+            return ""
+        author = metadata.get("author", "")
+        year = metadata.get("year", "")
+        title = metadata.get("title", "")
+        parts: list[str] = []
+        if author and year:
+            parts.append(
+                f"{_html_escape(author)} ({_html_escape(year)})")
+        elif author:
+            parts.append(_html_escape(author))
+        elif year:
+            parts.append(f"({_html_escape(year)})")
+        if title:
+            parts.append(f"<i>{_html_escape(title)}</i>")
+        return " — ".join(parts)
+
+    def _compiled_label_detail(self, key: str) -> str:
+        """Numero e pagina reali dal ``.aux`` dell'ultima compilazione."""
+        if not self.file_path:
+            return ""
+        try:
+            from core.latex_artifacts import (
+                collect_aux_newlabels,
+                find_project_aux,
+            )
+            from core.latex_project import LatexProjectContext
+            root = LatexProjectContext(self.file_path).root
+            aux_path = find_project_aux(root)
+            if aux_path is None:
+                return ""
+            label = collect_aux_newlabels(aux_path).get(key)
+        except Exception:
+            return ""
+        if label is None:
+            return ""
+        parts = []
+        if label.number:
+            parts.append(_html_escape(label.number))
+        if label.page:
+            parts.append(f"p. {_html_escape(label.page)}")
+        return ", ".join(parts)
 
     def _cancel_semantic_worker(self) -> None:
         self._semantic_gen += 1
@@ -3747,6 +3826,62 @@ class EditorWidget(QsciScintilla):
         from PyQt6.QtGui import QPixmap
         self._create_tooltip_popup(QPixmap.fromImage(image), x, y)
 
+    def _resolve_hover_image(self, reference: str):
+        r"""Risolve un riferimento immagine per l'hover.
+
+        Cerca prima accanto al file corrente, poi nella radice del progetto e
+        nelle directory di ``\graphicspath``; se il riferimento non ha
+        estensione prova i formati che QImageReader sa aprire.  Restituisce
+        ``Path`` oppure ``None``.
+        """
+        if not self.file_path:
+            return None
+        base_dirs = [self.file_path.parent]
+        if self.file_path.suffix.lower() in {".tex", ".ltx", ".latex"}:
+            try:
+                from core.latex_project import (
+                    LatexProjectContext,
+                    read_cached_text,
+                )
+                from core.latex_references import graphicspath_dirs
+                context = LatexProjectContext(self.file_path)
+                root = context.root
+                if root.parent not in base_dirs:
+                    base_dirs.append(root.parent)
+                content = (
+                    self.text() if root == self.file_path
+                    else read_cached_text(root)
+                )
+                for item in graphicspath_dirs(content):
+                    directory = (root.parent / item).expanduser()
+                    try:
+                        directory = directory.resolve()
+                    except OSError:
+                        continue
+                    if directory.is_dir() and directory not in base_dirs:
+                        base_dirs.append(directory)
+            except Exception:
+                pass
+
+        reference = str(reference or "").strip()
+        if not reference:
+            return None
+        for base in base_dirs:
+            candidate = (base / reference).expanduser()
+            options = [candidate]
+            if candidate.suffix.lower() not in _HOVER_IMAGE_EXTENSIONS:
+                options.extend(
+                    Path(f"{candidate}{ext}")
+                    for ext in _HOVER_IMAGE_EXTENSIONS
+                )
+            for option in options:
+                try:
+                    if option.is_file():
+                        return option
+                except OSError:
+                    continue
+        return None
+
     def _on_dwell_start(self, position: int, x: int, y: int) -> None:
         """Il mouse è fermo su una posizione, mostra l'immagine o l'equazione renderizzata."""
         if position < 0:
@@ -3783,16 +3918,8 @@ class EditorWidget(QsciScintilla):
                 break
 
         if img_path_str and self.file_path:
-            base_dir = self.file_path.parent
-            img_path = base_dir / img_path_str
-
-            if not img_path.exists():
-                for ext in ['.png', '.jpg', '.jpeg', '.pdf']:
-                    if (base_dir / f"{img_path_str}{ext}").exists():
-                        img_path = base_dir / f"{img_path_str}{ext}"
-                        break
-
-            if img_path.exists():
+            img_path = self._resolve_hover_image(img_path_str)
+            if img_path is not None:
                 kind = "pdf" if img_path.suffix.lower() == ".pdf" else "image"
                 self._start_hover_render(kind, str(img_path), x, y)
                 return
@@ -3805,8 +3932,33 @@ class EditorWidget(QsciScintilla):
             self.lsp_hover_requested.emit(line_idx, relative_pos)
             return
 
-        # Cerca formule in linea e display sulla riga corrente.
-        formula_text = _extract_math_formula(text, relative_pos)
+        # Cerca un blocco matematico attorno al cursore: le formule display
+        # possono attraversare più righe (\[...\], equation, align...). In caso
+        # di errore resta il vecchio estrattore a riga singola.
+        try:
+            from core.latex_math import (
+                collect_project_math_macros,
+                extract_math_block,
+                normalize_math_for_mathtext,
+            )
+            first_line = max(0, line_idx - 30)
+            last_line = min(self.lines(), line_idx + 31)
+            window = [
+                self.text(index)
+                for index in range(first_line, last_line)
+            ]
+            block = extract_math_block(
+                window, line_idx - first_line, relative_pos)
+            formula_text = None
+            if block is not None:
+                macros = (
+                    collect_project_math_macros(self.file_path, self.text())
+                    if self.file_path else {}
+                )
+                formula_text = normalize_math_for_mathtext(
+                    block.formula, macros) or None
+        except Exception:
+            formula_text = _extract_math_formula(text, relative_pos)
 
         if formula_text:
             from PyQt6.QtGui import QPixmap

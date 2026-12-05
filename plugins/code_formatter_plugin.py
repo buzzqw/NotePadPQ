@@ -174,7 +174,7 @@ _DEFAULT_FORMATTERS: dict[str, dict] = {
     "latex": {
         "cmd":  ["latexindent", "-"],
         "stdin": True,
-        "desc": "latexindent (TeX Live / MiKTeX)",
+        "desc": "latexindent (TeX Live / MiKTeX); alternativa veloce: tex-fmt --stdin",
     },
 }
 

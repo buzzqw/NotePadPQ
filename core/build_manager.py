@@ -176,6 +176,26 @@ DEFAULT_PROFILES: dict[str, dict] = {
         "error_parser": "latex",
         "bib_backend": "auto",
     },
+    # Tectonic gestisce da sé la toolchain (inclusi BibTeX/Biber) e produce
+    # il PDF accanto al sorgente; --synctex abilita il salto PDF<->sorgente.
+    "LaTeX (tectonic)": {
+        "extensions": [".tex", ".ltx", ".latex"],
+        "compile":    "tectonic --synctex --keep-logs ${FILE}",
+        "run":        "tectonic --synctex --keep-logs ${FILE}",
+        "build":      "tectonic --synctex --keep-logs ${FILE}",
+        "error_parser": "latex",
+        "bib_backend": "none",
+    },
+    # Arara legge le direttive % !arara: ... dal documento e orchestra lui
+    # gli engine (pdflatex/xelatex/lualatex, biber, makeindex, ...).
+    "LaTeX (arara)": {
+        "extensions": [".tex", ".ltx", ".latex"],
+        "compile":    "arara ${FILE}",
+        "run":        "arara ${FILE}",
+        "build":      "arara ${FILE}",
+        "error_parser": "latex",
+        "bib_backend": "none",
+    },
     "Make": {
         "extensions": [],
         "compile":    "make",

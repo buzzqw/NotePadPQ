@@ -508,6 +508,40 @@ def format_latex(
     return result.stdout if result.ok else text
 
 
+def format_latex_texfmt(
+    text: str,
+    *,
+    file_path: str | os.PathLike[str] | None = None,
+    executable: str = "tex-fmt",
+    extra_args: Sequence[str | os.PathLike[str]] = (),
+    cwd: str | os.PathLike[str] | None = None,
+    timeout: float = DEFAULT_COMMAND_TIMEOUT,
+    cancel: Cancellation | None = None,
+    output_limit: int = DEFAULT_OUTPUT_LIMIT,
+) -> str:
+    """Format LaTeX source with ``tex-fmt --stdin``.
+
+    Returns the formatted text, or the original text when the tool is not
+    available or fails.  No source file is modified by this helper.
+    """
+    if not isinstance(text, str):
+        raise TypeError("text must be a string")
+    if cwd is None and file_path is not None:
+        cwd = Path(file_path).parent
+    try:
+        result = run_external_command(
+            _argv((executable, "--stdin", *_extra_args(extra_args))),
+            cwd=cwd,
+            timeout=timeout,
+            cancel=cancel,
+            input_text=text,
+            output_limit=output_limit,
+        )
+    except Exception:
+        return text
+    return result.stdout if result.ok and result.stdout else text
+
+
 def makeindex_command(
     index_file: str | os.PathLike[str],
     *,
@@ -562,6 +596,7 @@ __all__ = [
     "ExternalCommandResult",
     "LatexDiagnostic",
     "format_latex",
+    "format_latex_texfmt",
     "detect_latex_auxiliary_tools",
     "makeglossaries_command",
     "makeindex_command",

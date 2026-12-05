@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
 from core.latex_external_tools import (
     LatexDiagnostic,
     format_latex,
+    format_latex_texfmt,
     run_chktex,
     run_lacheck,
 )
@@ -47,6 +48,12 @@ class _ExternalToolWorker(SafeQThread):
                 self._operation,
                 run_lacheck(self._path, cwd=self._path.parent),
             )
+        elif self._operation == "texfmt":
+            self.completed.emit(
+                self._operation,
+                format_latex_texfmt(
+                    self._text, file_path=self._path, cwd=self._path.parent),
+            )
         else:
             self.completed.emit(
                 self._operation,
@@ -69,7 +76,8 @@ class LatexExternalToolsDialog(QDialog):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        self._status = QLabel("Strumenti opzionali: ChkTeX, lacheck e latexindent")
+        self._status = QLabel(
+            "Strumenti opzionali: ChkTeX, lacheck, latexindent e tex-fmt")
         self._status.setStyleSheet("color: #9cdcfe;")
         layout.addWidget(self._status)
         buttons = QHBoxLayout()
@@ -77,6 +85,7 @@ class LatexExternalToolsDialog(QDialog):
             ("Esegui ChkTeX", "chktex"),
             ("Esegui lacheck", "lacheck"),
             ("Formatta con latexindent", "latexindent"),
+            ("Formatta con tex-fmt", "texfmt"),
         ]:
             button = QPushButton(label)
             button.clicked.connect(lambda _checked=False, op=operation: self._start(op))
@@ -116,7 +125,8 @@ class LatexExternalToolsDialog(QDialog):
         self._worker.start()
 
     def _completed(self, operation: str, result) -> None:
-        if operation == "latexindent":
+        if operation in ("latexindent", "texfmt"):
+            label = "tex-fmt" if operation == "texfmt" else "latexindent"
             original = self._editor.get_content()
             if isinstance(result, str) and result != original:
                 self._editor.beginUndoAction()
@@ -126,9 +136,10 @@ class LatexExternalToolsDialog(QDialog):
                     self._editor.refresh_language_support(force_check=True)
                 finally:
                     self._editor.endUndoAction()
-                self._status.setText("Documento formattato con latexindent.")
+                self._status.setText(f"Documento formattato con {label}.")
             else:
-                self._status.setText("latexindent non disponibile o nessuna modifica prodotta.")
+                self._status.setText(
+                    f"{label} non disponibile o nessuna modifica prodotta.")
             return
 
         diagnostics = list(getattr(result, "diagnostics", ()))

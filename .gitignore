@@ -93,6 +93,7 @@ tests/*
 !tests/test_latex_magic_bib_spellcheck.py
 !tests/test_latex_lint.py
 !tests/test_latex_math.py
+!tests/test_latex_profiles.py
 !tests/test_latex_quickfixes.py
 !tests/test_bibtex_format.py
 !tests/test_latex_structure.py

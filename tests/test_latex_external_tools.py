@@ -33,6 +33,40 @@ class _FakeProcess:
         return self.returncode
 
 
+class TexFmtFormattingTest(unittest.TestCase):
+    def test_uses_stdin_and_returns_formatted_text(self):
+        result = latex_external_tools.ExternalCommandResult(
+            ("tex-fmt", "--stdin"), 0, "formatted\n", "")
+        with mock.patch.object(
+                latex_external_tools, "run_external_command",
+                return_value=result) as run:
+            formatted = latex_external_tools.format_latex_texfmt("original")
+        self.assertEqual(formatted, "formatted\n")
+        self.assertIn("--stdin", run.call_args.args[0])
+
+    def test_failure_returns_original_text(self):
+        result = latex_external_tools.ExternalCommandResult(
+            ("tex-fmt", "--stdin"), None, "", "", error="not found")
+        with mock.patch.object(
+                latex_external_tools, "run_external_command",
+                return_value=result):
+            self.assertEqual(
+                latex_external_tools.format_latex_texfmt("original"),
+                "original",
+            )
+
+    def test_empty_output_returns_original_text(self):
+        result = latex_external_tools.ExternalCommandResult(
+            ("tex-fmt", "--stdin"), 0, "", "")
+        with mock.patch.object(
+                latex_external_tools, "run_external_command",
+                return_value=result):
+            self.assertEqual(
+                latex_external_tools.format_latex_texfmt("original"),
+                "original",
+            )
+
+
 class LatexExternalToolsTest(unittest.TestCase):
     def test_detects_auxiliary_tools_without_matching_comments(self):
         source = (

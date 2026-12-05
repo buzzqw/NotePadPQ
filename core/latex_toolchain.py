@@ -19,6 +19,8 @@ TOOL_NAMES: Final[tuple[str, ...]] = (
     "xelatex",
     "lualatex",
     "latexmk",
+    "tectonic",
+    "arara",
     "bibtex",
     "biber",
     "synctex",
@@ -26,6 +28,7 @@ TOOL_NAMES: Final[tuple[str, ...]] = (
     "chktex",
     "lacheck",
     "latexindent",
+    "tex-fmt",
     "makeindex",
     "makeglossaries",
 )

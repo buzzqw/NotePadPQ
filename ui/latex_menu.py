@@ -235,7 +235,8 @@ class LatexMenuManager:
         )
         self._act(
             s,
-            tr("latex_menu.external_tools", default="ChkTeX / lacheck / latexindent…"),
+            tr("latex_menu.external_tools",
+               default="ChkTeX / lacheck / latexindent / tex-fmt…"),
             lambda: self._mw._show_latex_external_tools(),
         )
         chktex_auto = QAction(
@@ -686,11 +687,15 @@ class LatexMenuManager:
             ("% !TEX program = pdflatex", "% !TEX program = pdflatex\n"),
             ("% !TEX program = lualatex", "% !TEX program = lualatex\n"),
             ("% !TEX program = xelatex",  "% !TEX program = xelatex\n"),
+            ("% !TEX program = tectonic", "% !TEX program = tectonic\n"),
             ("% !TEX encoding = UTF-8",   "% !TEX encoding = UTF-8\n"),
             ("% !TEX spellcheck = it_IT", "% !TEX spellcheck = it_IT\n"),
             ("% !TEX spellcheck = en_US", "% !TEX spellcheck = en_US\n"),
             ("% !BIB program = bibtex",   "% !BIB program = bibtex\n"),
             ("% !BIB program = biber",    "% !BIB program = biber\n"),
+            ("% !arara: pdflatex",        "% !arara: pdflatex\n"),
+            ("% !arara: xelatex",         "% !arara: xelatex\n"),
+            ("% !arara: lualatex",        "% !arara: lualatex\n"),
         ]
         for label, text in items:
             self._act(s, label, lambda t=text: self._insert_magic_comment(t))

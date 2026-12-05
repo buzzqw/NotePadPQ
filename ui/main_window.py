@@ -4548,6 +4548,44 @@ class MainWindow(QMainWindow):
         dialog.navigate_requested.connect(self._on_latex_reference_navigation)
         dialog.exec()
 
+    def promote_section(self) -> None:
+        self._shift_current_section(-1)
+
+    def demote_section(self) -> None:
+        self._shift_current_section(1)
+
+    def _shift_current_section(self, delta: int) -> None:
+        """Promuove/abbassa la sezione sotto il cursore e il suo sottoalbero."""
+        editor = self._current_editor()
+        if (editor is None or not getattr(editor, "file_path", None)
+                or editor.file_path.suffix.lower() not in
+                {".tex", ".ltx", ".latex"}):
+            return
+        from core.latex_structure import section_shift_edits
+        line, _column = editor.getCursorPosition()
+        edits = section_shift_edits(editor.text(), line, delta)
+        if not edits:
+            self.statusBar().showMessage(
+                tr("msg.section_shift_impossible",
+                   default="Impossibile spostare la sezione."),
+                3000,
+            )
+            return
+        editor.beginUndoAction()
+        try:
+            for edit in edits:
+                editor.setSelection(
+                    edit.line, edit.start_column,
+                    edit.line, edit.end_column,
+                )
+                editor.replaceSelectedText(edit.replacement)
+            editor.setModified(True)
+            editor.refresh_language_support(force_check=True)
+        finally:
+            editor.endUndoAction()
+        current = edits[-1]
+        editor.setCursorPosition(current.line, current.start_column)
+
     def _run_latex_auxiliary_tool(self, kind: str) -> None:
         """Esegue manualmente un tool ausiliario nel contesto output corrente."""
         from core.build_manager import BuildManager

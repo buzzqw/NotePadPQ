@@ -477,6 +477,7 @@
     "chktex_clean": "ChkTeX: brak ostrzeżeń",
     "chktex_issues": "ChkTeX: {count} ostrzeżeń ({errors} błędów)",
     "chktex_unavailable": "ChkTeX nie jest dostępny: zainstaluj chktex, aby włączyć automatyczne lintowanie.",
+    "section_shift_impossible": "Nie można przenieść sekcji.",
     "file_write_error": "Nie można zapisać pliku:\n{path}\n\nBłąd: {error}",
     "clipboard_image_save_failed": "Nie można zapisać obrazu do: {path}",
     "ftp_sync_failed": "Synchronizacja FTP nieudana — sprawdź panel FTP",
@@ -1856,6 +1857,8 @@
   "latex_menu": {
     "title": "La&TeX",
     "chktex_background": "Automatyczny ChkTeX przy zapisie",
+    "promote_section": "Podnieś poziom sekcji",
+    "demote_section": "Obniż poziom sekcji",
     "ams_packages": "Pakiety AMS",
     "sectioning": "Sekcjonowanie",
     "environments": "Środowiska",

@@ -477,6 +477,7 @@
     "chktex_clean": "ChkTeX: sin avisos",
     "chktex_issues": "ChkTeX: {count} avisos ({errors} errores)",
     "chktex_unavailable": "ChkTeX no está disponible: instala chktex para el linting automático.",
+    "section_shift_impossible": "No se puede mover la sección.",
     "file_write_error": "No se puede guardar el archivo:\n{path}\n\nError: {error}",
     "clipboard_image_save_failed": "No se puede guardar la imagen en: {path}",
     "ftp_sync_failed": "Sincronización FTP fallida — revisar el panel FTP",
@@ -1856,6 +1857,8 @@
   "latex_menu": {
     "title": "La&TeX",
     "chktex_background": "ChkTeX automático al guardar",
+    "promote_section": "Promover sección",
+    "demote_section": "Bajar sección",
     "ams_packages": "Paquetes AMS",
     "sectioning": "Secciones",
     "environments": "Entornos",

@@ -477,6 +477,7 @@
     "chktex_clean": "ChkTeX: keine Warnungen",
     "chktex_issues": "ChkTeX: {count} Warnungen ({errors} Fehler)",
     "chktex_unavailable": "ChkTeX ist nicht verfügbar: chktex für das automatische Linting installieren.",
+    "section_shift_impossible": "Abschnitt kann nicht verschoben werden.",
     "file_write_error": "Datei kann nicht gespeichert werden:\n{path}\n\nFehler: {error}",
     "clipboard_image_save_failed": "Bild kann nicht gespeichert werden nach: {path}",
     "ftp_sync_failed": "FTP-Synchronisierung fehlgeschlagen — FTP-Panel prüfen",
@@ -1856,6 +1857,8 @@
   "latex_menu": {
     "title": "La&TeX",
     "chktex_background": "Automatisches ChkTeX beim Speichern",
+    "promote_section": "Abschnitt hochstufen",
+    "demote_section": "Abschnitt herabstufen",
     "ams_packages": "AMS-Pakete",
     "sectioning": "Gliederung",
     "environments": "Umgebungen",

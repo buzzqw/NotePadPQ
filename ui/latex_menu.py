@@ -317,6 +317,17 @@ class LatexMenuManager:
         s.addSeparator()
         for cmd in ["part", "chapter", "section", "subsection", "subsubsection"]:
             self._act(s, f"\\{cmd}*{{}}", lambda c=cmd: self._insert_cmd(f"\\{c}*"))
+        s.addSeparator()
+        self._act(
+            s,
+            tr("latex_menu.promote_section", default="Promuovi sezione"),
+            lambda: self._mw.promote_section(),
+        )
+        self._act(
+            s,
+            tr("latex_menu.demote_section", default="Abbassa sezione"),
+            lambda: self._mw.demote_section(),
+        )
         return s
 
     def _build_ambienti(self) -> QMenu:

@@ -484,6 +484,7 @@
     "chktex_clean": "ChkTeX: no warnings",
     "chktex_issues": "ChkTeX: {count} warnings ({errors} errors)",
     "chktex_unavailable": "ChkTeX is not available: install chktex for automatic linting.",
+    "section_shift_impossible": "Cannot shift the section.",
     "file_write_error": "Cannot save file:\n{path}\n\nError: {error}",
     "clipboard_image_save_failed": "Cannot save image to: {path}",
     "ftp_sync_failed": "FTP sync failed — check the FTP panel",
@@ -2040,6 +2041,8 @@
   "latex_menu": {
     "title": "La&TeX",
     "chktex_background": "Automatic ChkTeX on save",
+    "promote_section": "Promote section",
+    "demote_section": "Demote section",
     "ams_packages": "AMS Packages",
     "sectioning": "Sectioning",
     "environments": "Environments",

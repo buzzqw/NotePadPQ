@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
+    QComboBox,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
@@ -175,6 +176,10 @@ _DEFAULT_FORMATTERS: dict[str, dict] = {
         "cmd":  ["latexindent", "-"],
         "stdin": True,
         "desc": "latexindent (TeX Live / MiKTeX); alternativa veloce: tex-fmt --stdin",
+        "presets": {
+            "latexindent": ["latexindent", "-"],
+            "tex-fmt": ["tex-fmt", "--stdin"],
+        },
     },
 }
 
@@ -300,6 +305,19 @@ class _PrefsDialog(QDialog):
             edit = QLineEdit(stored_str)
             edit.setPlaceholderText(default_str)
             edit.setToolTip(f"Formatter consigliato: {cfg['desc']}")
+            presets = cfg.get("presets")
+            if presets:
+                combo = QComboBox()
+                combo.addItem("Personalizzato", None)
+                for pname, pcmd in presets.items():
+                    mark = "✅" if _find_exe(pcmd[0]) else "❌"
+                    combo.addItem(f"{mark} {pname}", " ".join(pcmd))
+                cur = combo.findData(stored_str)
+                combo.setCurrentIndex(cur if cur >= 0 else 0)
+                combo.activated.connect(
+                    lambda i, c=combo, e=edit:
+                        e.setText(c.itemData(i)) if c.itemData(i) else None)
+                fl.addRow("Strumento:", combo)
             fl.addRow("Comando:", edit)
 
             check_lbl = QLabel()
@@ -364,7 +382,13 @@ class _Formatter:
         stored = self._settings.get(f"cmd_{lang}")
         if stored:
             return stored.split()
-        return cfg.get("cmd")
+        cmd = cfg.get("cmd")
+        # fallback: se il default non è installato, prova gli altri preset
+        if cmd and cfg.get("presets") and not _find_exe(cmd[0]):
+            for pcmd in cfg["presets"].values():
+                if _find_exe(pcmd[0]):
+                    return list(pcmd)
+        return cmd
 
     def format_text(self, text: str, lang: str,
                      register_proc: callable | None = None) -> tuple[bool, str, str]:

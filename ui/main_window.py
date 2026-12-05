@@ -213,7 +213,7 @@ _ICON_MAP: dict[str, str] = {
 class MainWindow(QMainWindow):
 
     APP_NAME    = "NotePadPQ"
-    APP_VERSION = "2.2.9"
+    APP_VERSION = "2.3.0"
 
     def __init__(self):
         super().__init__()

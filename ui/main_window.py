@@ -4586,6 +4586,91 @@ class MainWindow(QMainWindow):
         current = edits[-1]
         editor.setCursorPosition(current.line, current.start_column)
 
+    # ── Formattazione BibTeX ─────────────────────────────────────────────────
+
+    def _bibtex_editor(self):
+        editor = self._current_editor()
+        if editor is None:
+            return None
+        path = getattr(editor, "file_path", None)
+        if not path or path.suffix.lower() != ".bib":
+            self.statusBar().showMessage(
+                tr("msg.bibtex_needs_file",
+                   default="Apri un file .bib per usare questo comando."),
+                3000,
+            )
+            return None
+        return editor
+
+    @staticmethod
+    def _replace_editor_text(editor, text: str) -> None:
+        line, _column = editor.getCursorPosition()
+        editor.beginUndoAction()
+        try:
+            editor.selectAll()
+            editor.replaceSelectedText(text)
+            editor.setModified(True)
+            editor.refresh_language_support(force_check=True)
+        finally:
+            editor.endUndoAction()
+        editor.setCursorPosition(min(line, max(0, editor.lines() - 1)), 0)
+
+    def format_bibtex_file(self) -> None:
+        editor = self._bibtex_editor()
+        if editor is None:
+            return
+        from core.bibtex_format import format_bibtex
+        original = editor.text()
+        formatted = format_bibtex(original)
+        if formatted == original:
+            self.statusBar().showMessage(
+                tr("msg.bibtex_unchanged",
+                   default="Nessuna modifica necessaria."), 3000)
+            return
+        self._replace_editor_text(editor, formatted)
+        self.statusBar().showMessage(
+            tr("msg.bibtex_formatted", default="File BibTeX formattato."),
+            3000,
+        )
+
+    def sort_bibtex_file(self, by: str) -> None:
+        editor = self._bibtex_editor()
+        if editor is None:
+            return
+        from core.bibtex_format import sort_bibtex
+        original = editor.text()
+        ordered = sort_bibtex(original, by=by)
+        if ordered == original:
+            self.statusBar().showMessage(
+                tr("msg.bibtex_unchanged",
+                   default="Nessuna modifica necessaria."), 3000)
+            return
+        self._replace_editor_text(editor, ordered)
+        self.statusBar().showMessage(
+            tr("msg.bibtex_sorted", default="File BibTeX ordinato."), 3000)
+
+    def check_bibtex_duplicates(self) -> None:
+        editor = self._bibtex_editor()
+        if editor is None:
+            return
+        from core.bibtex_format import find_duplicate_keys
+        duplicates = find_duplicate_keys(editor.text())
+        if duplicates:
+            keys = ", ".join(
+                f"{key} ({count})"
+                for key, count in sorted(duplicates.items())
+            )
+            self.statusBar().showMessage(
+                tr("msg.bibtex_duplicates",
+                   keys=keys,
+                   default="Chiavi duplicate: {keys}"),
+                6000,
+            )
+        else:
+            self.statusBar().showMessage(
+                tr("msg.bibtex_no_duplicates",
+                   default="Nessuna chiave duplicata."), 3000)
+
     def _run_latex_auxiliary_tool(self, kind: str) -> None:
         """Esegue manualmente un tool ausiliario nel contesto output corrente."""
         from core.build_manager import BuildManager

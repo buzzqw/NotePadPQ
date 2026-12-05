@@ -94,6 +94,7 @@ tests/*
 !tests/test_latex_lint.py
 !tests/test_latex_math.py
 !tests/test_latex_quickfixes.py
+!tests/test_bibtex_format.py
 !tests/test_latex_structure.py
 !tests/test_project_watcher.py
 !tests/test_latex_parser.py

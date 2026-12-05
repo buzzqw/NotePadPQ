@@ -549,6 +549,27 @@ class LatexMenuManager:
                   self._open_bibtex_wizard)
         self._act(s, tr("latex_menu.import_bibtex", default="Importa file BibTeX..."),
                   self._import_bibtex_file)
+        s.addSeparator()
+        self._act(
+            s,
+            tr("latex_menu.bibtex_format", default="Formatta file .bib"),
+            lambda: self._mw.format_bibtex_file(),
+        )
+        self._act(
+            s,
+            tr("latex_menu.bibtex_sort_key", default="Ordina per chiave"),
+            lambda: self._mw.sort_bibtex_file("key"),
+        )
+        self._act(
+            s,
+            tr("latex_menu.bibtex_sort_year", default="Ordina per anno (discendente)"),
+            lambda: self._mw.sort_bibtex_file("year-desc"),
+        )
+        self._act(
+            s,
+            tr("latex_menu.bibtex_duplicates", default="Controlla chiavi duplicate"),
+            lambda: self._mw.check_bibtex_duplicates(),
+        )
         return s
 
     def _open_bibtex_wizard(self) -> None:

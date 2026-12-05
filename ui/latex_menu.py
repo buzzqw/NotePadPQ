@@ -159,6 +159,13 @@ class LatexMenuManager:
                   self._open_image_dialog)
         self._act(m, tr("latex_menu.quick_table", default="Tabella rapida…"),
                   self._insert_table_env)
+        m.addMenu(self._build_wrap_selection())
+        self._act(
+            m,
+            tr("latex_menu.toggle_math",
+               default="Alterna delimitatori matematica"),
+            lambda: self._mw.toggle_math_delimiters(),
+        )
         m.addSeparator()
 
         # Submenus — ogni _build_X() restituisce un QMenu già pronto
@@ -328,6 +335,20 @@ class LatexMenuManager:
             tr("latex_menu.demote_section", default="Abbassa sezione"),
             lambda: self._mw.demote_section(),
         )
+        return s
+
+    def _build_wrap_selection(self) -> QMenu:
+        s = self._sub(tr("latex_menu.wrap_selection",
+                         default="Avvolgi selezione"))
+        for environment in [
+            "itemize", "enumerate", "center", "quote",
+            "equation", "align", "figure", "table", "verbatim",
+        ]:
+            self._act(
+                s,
+                environment,
+                lambda env=environment: self._mw.surround_selection(env),
+            )
         return s
 
     def _build_ambienti(self) -> QMenu:

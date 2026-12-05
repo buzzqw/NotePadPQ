@@ -5,7 +5,11 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from core.latex_structure import section_shift_edits
+from core.latex_structure import (
+    section_shift_edits,
+    toggle_math_delimiters,
+    wrap_with_environment,
+)
 
 
 def apply_edits(text: str, edits) -> str:
@@ -17,6 +21,17 @@ def apply_edits(text: str, edits) -> str:
             + line[edit.end_column:]
         )
     return "\n".join(lines)
+
+
+def _offset(text: str, line: int, column: int) -> int:
+    lines = text.split("\n")
+    return sum(len(item) + 1 for item in lines[:line]) + column
+
+
+def apply_selection_edit(text: str, edit) -> str:
+    start = _offset(text, edit.start_line, edit.start_column)
+    end = _offset(text, edit.end_line, edit.end_column)
+    return text[:start] + edit.replacement + text[end:]
 
 
 class SectionShiftTest(unittest.TestCase):
@@ -88,6 +103,88 @@ class SectionShiftTest(unittest.TestCase):
         self.assertEqual(edits[0].line, 0)
         self.assertEqual(edits[0].start_column, 2)
         self.assertEqual(edits[0].end_column, 10)
+
+
+class WrapSelectionTest(unittest.TestCase):
+    def test_wraps_text_in_environment(self):
+        self.assertEqual(
+            wrap_with_environment("a\nb", "itemize"),
+            "\\begin{itemize}\na\nb\n\\end{itemize}",
+        )
+
+    def test_options_are_kept(self):
+        self.assertEqual(
+            wrap_with_environment("x", "minipage", "0.5\\linewidth"),
+            "\\begin{minipage}[0.5\\linewidth]\nx\n\\end{minipage}",
+        )
+
+    def test_trailing_newlines_are_trimmed(self):
+        self.assertEqual(
+            wrap_with_environment("x\n\n", "center"),
+            "\\begin{center}\nx\n\\end{center}",
+        )
+
+
+class ToggleMathDelimitersTest(unittest.TestCase):
+    def _toggle(self, text: str, line: int = 0, column: int = 1):
+        return toggle_math_delimiters(text, line, column)
+
+    def test_inline_dollar_to_parenthesis(self):
+        edit = self._toggle("$x^2$")
+        self.assertEqual(apply_selection_edit("$x^2$", edit), "\\(x^2\\)")
+
+    def test_parenthesis_to_dollar(self):
+        text = "\\(x^2\\)"
+        edit = self._toggle(text)
+        self.assertEqual(apply_selection_edit(text, edit), "$x^2$")
+
+    def test_double_dollar_to_brackets(self):
+        text = "$$x$$"
+        edit = self._toggle(text)
+        self.assertEqual(apply_selection_edit(text, edit), "\\[x\\]")
+
+    def test_brackets_to_equation_star(self):
+        text = "\\[x\\]"
+        edit = self._toggle(text)
+        self.assertEqual(
+            apply_selection_edit(text, edit),
+            "\\begin{equation*}x\\end{equation*}",
+        )
+
+    def test_equation_star_to_align_star(self):
+        text = "\\begin{equation*}x\\end{equation*}"
+        edit = self._toggle(text)
+        self.assertEqual(
+            apply_selection_edit(text, edit),
+            "\\begin{align*}x\\end{align*}",
+        )
+
+    def test_align_star_with_tabs_is_refused(self):
+        text = "\\begin{align*}a &= b\\end{align*}"
+        self.assertIsNone(self._toggle(text))
+
+    def test_align_star_without_tabs_returns_to_brackets(self):
+        text = "\\begin{align*}x\\end{align*}"
+        edit = self._toggle(text)
+        self.assertEqual(apply_selection_edit(text, edit), "\\[x\\]")
+
+    def test_multiline_block(self):
+        text = "\\[\na + b\n\\]"
+        edit = toggle_math_delimiters(text, 1, 2)
+        self.assertEqual(
+            apply_selection_edit(text, edit),
+            "\\begin{equation*}\na + b\n\\end{equation*}",
+        )
+
+    def test_commented_math_is_ignored(self):
+        self.assertIsNone(toggle_math_delimiters("% $x$", 0, 3))
+
+    def test_numbered_environment_is_left_alone(self):
+        text = "\\begin{equation}x\\end{equation}"
+        self.assertIsNone(self._toggle(text))
+
+    def test_cursor_outside_math(self):
+        self.assertIsNone(toggle_math_delimiters("plain text", 0, 3))
 
 
 if __name__ == "__main__":

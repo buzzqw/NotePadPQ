@@ -34,6 +34,112 @@ class SectionEdit:
     replacement: str
 
 
+@dataclass(frozen=True, slots=True)
+class SelectionEdit:
+    """Replace a possibly multi-line selection with ``replacement``."""
+
+    start_line: int
+    start_column: int
+    end_line: int
+    end_column: int
+    replacement: str
+
+
+_MATH_PATTERNS: tuple[tuple[re.Pattern, str], ...] = (
+    (re.compile(r"(?<!\\)\$\$(.+?)(?<!\\)\$\$", re.DOTALL), "dollar2"),
+    (re.compile(r"\\\[(.*?)\\\]", re.DOTALL), "bracket"),
+    (re.compile(r"\\\((.*?)\\\)", re.DOTALL), "paren"),
+    (
+        re.compile(r"\\begin\{(equation|align)(\*?)\}(.*?)\\end\{\1\2\}",
+                   re.DOTALL),
+        "env",
+    ),
+    (
+        re.compile(r"(?<!\$)(?<!\\)\$([^$\n]+?)(?<!\\)\$(?!\$)"),
+        "inline",
+    ),
+)
+
+
+def wrap_with_environment(selected: str, environment: str,
+                          options: str = "") -> str:
+    """Wrap ``selected`` in ``\\begin{environment}`` / ``\\end``."""
+    opening = f"\\begin{{{environment}}}"
+    if options:
+        opening += f"[{options}]"
+    body = selected.rstrip("\n")
+    return f"{opening}\n{body}\n\\end{{{environment}}}"
+
+
+def _line_and_column(newlines: list[int], offset: int) -> tuple[int, int]:
+    line = bisect.bisect_left(newlines, offset)
+    line_start = newlines[line - 1] + 1 if line > 0 else 0
+    return line, offset - line_start
+
+
+def toggle_math_delimiters(text: str, line_index: int,
+                           column: int) -> SelectionEdit | None:
+    """Cycle the math delimiters around the cursor.
+
+    ``$...$`` ↔ ``\\(...\\)``, ``$$...$$`` → ``\\[...\\]``,
+    ``\\[...\\]`` → ``equation*`` → ``align*`` → ``\\[...\\]``.  Converting
+    ``align*`` back to ``\\[...\\]`` is refused when the body contains ``&``,
+    because brackets cannot contain alignment tabs.
+    """
+    if not text:
+        return None
+    newlines = [match.start() for match in re.finditer("\n", text)]
+    if line_index < 0 or line_index >= len(newlines) + 1:
+        return None
+    line_start = newlines[line_index - 1] + 1 if line_index > 0 else 0
+    offset = line_start + max(0, column)
+    masked = mask_latex_comments(text)
+
+    best: tuple[int, int, str, re.Match] | None = None
+    for pattern, kind in _MATH_PATTERNS:
+        for match in pattern.finditer(masked):
+            if not (match.start() <= offset <= match.end()):
+                continue
+            if best is None or (match.end() - match.start()) < (best[1] - best[0]):
+                best = (match.start(), match.end(), kind, match)
+    if best is None:
+        return None
+
+    start, end, kind, match = best
+    replacement: str | None = None
+    if kind == "inline":
+        inner = text[match.start(1):match.end(1)]
+        replacement = f"\\({inner}\\)"
+    elif kind == "paren":
+        inner = text[match.start(1):match.end(1)]
+        replacement = f"${inner}$"
+    elif kind == "dollar2":
+        inner = text[match.start(1):match.end(1)]
+        replacement = f"\\[{inner}\\]"
+    elif kind == "bracket":
+        inner = text[match.start(1):match.end(1)]
+        replacement = f"\\begin{{equation*}}{inner}\\end{{equation*}}"
+    elif kind == "env":
+        environment = match.group(1)
+        starred = match.group(2) == "*"
+        inner = text[match.start(3):match.end(3)]
+        if not starred:
+            return None
+        if environment == "equation":
+            replacement = f"\\begin{{align*}}{inner}\\end{{align*}}"
+        elif "&" in inner:
+            return None
+        else:
+            replacement = f"\\[{inner}\\]"
+    if replacement is None:
+        return None
+
+    start_line, start_column = _line_and_column(newlines, start)
+    end_line, end_column = _line_and_column(newlines, end)
+    return SelectionEdit(
+        start_line, start_column, end_line, end_column, replacement)
+
+
 def _section_spans(text: str):
     """Yield ``(start, end, level, starred)`` for real section commands."""
     masked = mask_latex_comments(text)
@@ -110,4 +216,11 @@ def section_shift_edits(text: str, line_index: int, delta: int) -> list[SectionE
     return edits
 
 
-__all__ = ["SECTION_LEVELS", "SectionEdit", "section_shift_edits"]
+__all__ = [
+    "SECTION_LEVELS",
+    "SectionEdit",
+    "SelectionEdit",
+    "section_shift_edits",
+    "toggle_math_delimiters",
+    "wrap_with_environment",
+]

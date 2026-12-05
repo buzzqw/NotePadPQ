@@ -4586,6 +4586,57 @@ class MainWindow(QMainWindow):
         current = edits[-1]
         editor.setCursorPosition(current.line, current.start_column)
 
+    def toggle_math_delimiters(self) -> None:
+        """Alterna i delimitatori matematici attorno al cursore."""
+        editor = self._current_editor()
+        if (editor is None or not getattr(editor, "file_path", None)
+                or editor.file_path.suffix.lower() not in
+                {".tex", ".ltx", ".latex"}):
+            return
+        from core.latex_structure import toggle_math_delimiters
+        line, column = editor.getCursorPosition()
+        edit = toggle_math_delimiters(editor.text(), line, column)
+        if edit is None:
+            self.statusBar().showMessage(
+                tr("msg.no_math_delimiters",
+                   default="Nessun delimitatore matematico sotto il cursore."),
+                3000,
+            )
+            return
+        editor.beginUndoAction()
+        try:
+            editor.setSelection(
+                edit.start_line, edit.start_column,
+                edit.end_line, edit.end_column,
+            )
+            editor.replaceSelectedText(edit.replacement)
+            editor.setModified(True)
+            editor.refresh_language_support(force_check=True)
+        finally:
+            editor.endUndoAction()
+
+    def surround_selection(self, environment: str) -> None:
+        """Avvolge la selezione (o la riga corrente) in un ambiente."""
+        editor = self._current_editor()
+        if (editor is None or not getattr(editor, "file_path", None)
+                or editor.file_path.suffix.lower() not in
+                {".tex", ".ltx", ".latex"}):
+            return
+        selected = editor.selectedText()
+        if not selected:
+            line, _column = editor.getCursorPosition()
+            selected = editor.text(line)
+            editor.setSelection(line, 0, line, len(selected))
+        from core.latex_structure import wrap_with_environment
+        wrapped = wrap_with_environment(selected, environment)
+        editor.beginUndoAction()
+        try:
+            editor.replaceSelectedText(wrapped)
+            editor.setModified(True)
+            editor.refresh_language_support(force_check=True)
+        finally:
+            editor.endUndoAction()
+
     # ── Formattazione BibTeX ─────────────────────────────────────────────────
 
     def _bibtex_editor(self):

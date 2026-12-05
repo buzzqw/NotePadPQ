@@ -58,6 +58,9 @@ XTERM_HTML = r"""
 <body>
     <div id="terminal"></div>
     <script>
+        // Fino a quando xterm non è pronto l'output viene accumulato, non perso.
+        window._pre = [];
+        window.writeOutput = function(data) { window._pre.push(data); };
         window.onload = function() {
             const term = new Terminal({
                 theme: {
@@ -123,9 +126,11 @@ XTERM_HTML = r"""
                 term.write('\r\n\x1b[31m[ Errore: Bridge QWebChannel non trovato ]\x1b[0m\r\n');
             }
 
+            const pre = window._pre;
             window.writeOutput = function(data) {
                 term.write(data);
             };
+            pre.forEach(function(d) { term.write(d); });
 
             window.clearTerminal = function() {
                 term.clear();
@@ -144,11 +149,15 @@ class TerminalPanel(QWidget):
     Mantiene una sessione shell persistente.
     """
 
+    # Emesso da "Ferma": il processo è stato terminato, il contenitore può chiudersi.
+    close_requested = pyqtSignal()
+
     def __init__(self, parent: QWidget | None = None, cwd: Path | None = None) -> None:
         super().__init__(parent)
         self._cwd: Path = Path(cwd) if cwd is not None else Path.home()
         self._process: QProcess | None = None
         self._restart_pending = False
+        self._input_sink = None   # se impostato, i tasti vanno qui invece che alla shell
         self._webview = None
         self._setup_ui()
         self._start_shell()
@@ -195,7 +204,7 @@ class TerminalPanel(QWidget):
         btn_stop.setText("⏹ " + tr("button.stop"))
         btn_stop.setStyleSheet("color: #f44747; background: transparent; border: none;")
         btn_stop.setToolTip(tr("tooltip.terminal_stop"))
-        btn_stop.clicked.connect(self._kill_process)
+        btn_stop.clicked.connect(self._stop_and_close)
         bar.addWidget(btn_stop)
 
         layout.addWidget(bar_widget)
@@ -274,6 +283,19 @@ class TerminalPanel(QWidget):
         if self._process is None or self._process.state() == QProcess.ProcessState.NotRunning:
             self._start_pending_shell()
 
+    def _stop_and_close(self) -> None:
+        """Ferma la shell e chiede la chiusura del pannello."""
+        self._kill_process()
+        self.close_requested.emit()
+
+    def ensure_running(self) -> None:
+        """Riavvia la shell se è stata fermata (es. riapertura dopo "Ferma")."""
+        if self._webview is None:
+            return
+        if self._process is None or self._process.state() == QProcess.ProcessState.NotRunning:
+            self.clear_output()
+            self._start_shell()
+
     def _kill_process(self) -> None:
         if self._process and self._process.state() != QProcess.ProcessState.NotRunning:
             self._process.kill()
@@ -282,7 +304,10 @@ class TerminalPanel(QWidget):
         self._write_to_js("\r\n\x1b[31m[Processo terminato]\x1b[0m\r\n")
 
     def _write_to_process(self, data: str) -> None:
-        """Invia i tasti premuti in xterm.js al QProcess"""
+        """Invia i tasti premuti in xterm.js al QProcess (o al sink, se collegato)"""
+        if self._input_sink is not None:
+            self._input_sink(data)
+            return
         if self._process and self._process.state() == QProcess.ProcessState.Running:
             self._process.write(data.encode('utf-8'))
 
@@ -315,6 +340,22 @@ class TerminalPanel(QWidget):
             return
         js_code = f"if (window.writeOutput) window.writeOutput({json.dumps(data)});"
         self._webview.page().runJavaScript(js_code)
+
+    def set_input_sink(self, sink) -> None:
+        """Dirotta la tastiera su `sink(str)` (es. una build in corso); None = shell."""
+        self._input_sink = sink
+
+    def feed_raw(self, text: str) -> None:
+        """Scrive nel terminale testo già formattato dal pty (prompt, ANSI, \r)."""
+        self._write_to_js(text)
+
+    def redraw_prompt(self) -> None:
+        """Chiede alla shell di ridisegnare il prompt (dopo una build)."""
+        self._write_to_process("\r")
+
+    def feed(self, text: str) -> None:
+        """Scrive testo nel terminale senza passare dalla shell (es. log di build)."""
+        self._write_to_js(text.replace("\r\n", "\n").replace("\n", "\r\n"))
 
     def clear_output(self) -> None:
         """Svuota la console xterm.js"""

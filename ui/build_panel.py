@@ -42,6 +42,7 @@ from PyQt6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QStackedWidget,
     QScrollArea,
     QSplitter,
     QSpinBox,
@@ -294,9 +295,6 @@ class BuildPanel(QWidget):
         self._bound_checker = None
         self._bound_editor = None
         self._bound_language_handler = None
-        # Terminale embedded (creato solo quando l'utente lo apre: WebEngine è pesante)
-        self._terminal_panel = None
-
         self._build_ui()
         self._connect_signals()
         QTimer.singleShot(0, self._sync_profile_to_editor)
@@ -360,22 +358,18 @@ class BuildPanel(QWidget):
         self._btn_analyze_ai.setEnabled(False)
         self._set_analyze_ai_icon()
 
-        self._btn_interactive = QAction("PTY", self)
-        self._btn_interactive.setToolTip(tr("tooltip.build_interactive"))
-        self._btn_interactive.setCheckable(True)
 
         self._btn_terminal = QAction(
             tr("action.build_terminal", default="Terminale"), self)
         self._btn_terminal.setToolTip(
             tr("tooltip.build_terminal",
-               default="Apri un terminale sotto l'output di compilazione"))
+               default="Trasforma il pannello in un terminale"))
         self._btn_terminal.setCheckable(True)
         self._set_terminal_icon()
 
         tb.addAction(self._btn_prev_error)
         tb.addAction(self._btn_next_error)
         tb.addAction(self._btn_analyze_ai)
-        tb.addAction(self._btn_interactive)
         tb.addAction(self._btn_terminal)
 
         layout.addWidget(tb)
@@ -402,37 +396,15 @@ class BuildPanel(QWidget):
             }
         """)
 
-        # Output di compilazione e terminale integrato convivono in uno
-        # splitter verticale: il terminale compare esattamente sotto il log.
-        self._output_splitter = QSplitter(Qt.Orientation.Vertical)
-        self._output_splitter.setChildrenCollapsible(False)
-        self._output_splitter.addWidget(self._output)
-        self._output_splitter.setStretchFactor(0, 1)
-
-        self._terminal_host = QWidget()
-        self._terminal_host_layout = QVBoxLayout(self._terminal_host)
-        self._terminal_host_layout.setContentsMargins(0, 0, 0, 0)
-        self._terminal_host_layout.setSpacing(0)
-        self._terminal_host.setVisible(False)
-        self._output_splitter.addWidget(self._terminal_host)
-        self._output_splitter.setStretchFactor(1, 0)
-        layout.addWidget(self._output_splitter, 1)
-
-        self._input_row = QHBoxLayout()
-        self._input_row.setContentsMargins(4, 2, 4, 4)
-        self._input_edit = QLineEdit()
-        self._input_edit.setPlaceholderText(tr("build_panel.task_input_placeholder", default="Scrivi input per il processo..."))
-        self._input_edit.setStyleSheet("background:#1e1e1e; color:#d4d4d4; border:1px solid #3c3c3c; padding:2px 4px;")
-        self._input_edit.returnPressed.connect(self._send_input)
-        self._input_send_btn = QPushButton(tr("button.send", default="Invia"))
-        self._input_send_btn.clicked.connect(self._send_input)
-        self._input_row.addWidget(self._input_edit, 1)
-        self._input_row.addWidget(self._input_send_btn)
-        input_container = QWidget()
-        input_container.setLayout(self._input_row)
-        input_container.setVisible(False)
-        self._input_container = input_container
-        layout.addWidget(input_container)
+        # Il log di compilazione e il terminale condividono lo stesso spazio:
+        # con il toggle "Terminale" attivo la shell prende il posto del log.
+        from ui.terminal_tab import TerminalTab
+        self._terminal_tab = TerminalTab(self._mw)
+        self._view_stack = QStackedWidget()
+        self._view_stack.setMinimumHeight(0)
+        self._view_stack.addWidget(self._output)
+        self._view_stack.addWidget(self._terminal_tab)
+        layout.addWidget(self._view_stack, 1)
 
         self._status_bar = QLabel()
         self._status_bar.setStyleSheet(
@@ -483,6 +455,7 @@ class BuildPanel(QWidget):
         bm = self._bm
         bm.build_started.connect(self._on_build_started)
         bm.build_output.connect(self._append_output)
+        bm.build_raw.connect(self._on_build_raw)
         bm.build_done.connect(self._on_build_done)
         bm.build_errors.connect(self._show_errors)
         bm.pipeline_step.connect(self._on_pipeline_step)
@@ -493,7 +466,7 @@ class BuildPanel(QWidget):
         self._btn_stop.clicked.connect(self._stop_current)
         self._btn_clear.clicked.connect(self._clear_output)
         self._btn_analyze_ai.triggered.connect(self._analyze_with_ai)
-        self._btn_terminal.triggered.connect(self._toggle_terminal)
+        self._btn_terminal.triggered.connect(self._on_terminal_toggled)
         self._btn_next_error.triggered.connect(self.goto_next_error)
         self._btn_prev_error.triggered.connect(self.goto_prev_error)
 
@@ -535,11 +508,10 @@ class BuildPanel(QWidget):
         # anche le etichette dei pulsanti non mappati sopra.
         self._btn_analyze_ai.setText(tr("action.build_analyze_ai"))
         self._btn_analyze_ai.setToolTip(tr("tooltip.build_analyze_ai"))
-        self._btn_interactive.setToolTip(tr("tooltip.build_interactive"))
         self._btn_terminal.setText(tr("action.build_terminal", default="Terminale"))
         self._btn_terminal.setToolTip(
             tr("tooltip.build_terminal",
-               default="Apri un terminale sotto l'output di compilazione"))
+               default="Trasforma il pannello in un terminale"))
 
         self._profile_combo.setItemText(0, tr("build_panel.auto_profile"))
         self._error_tree.setHeaderLabels([
@@ -548,9 +520,6 @@ class BuildPanel(QWidget):
             tr("label.message", default="Messaggio"),
             tr("label.source", default="Origine"),
         ])
-        self._input_edit.setPlaceholderText(
-            tr("build_panel.task_input_placeholder",
-               default="Scrivi input per il processo..."))
 
     def _set_analyze_ai_icon(self) -> None:
         from pathlib import Path
@@ -581,47 +550,6 @@ class BuildPanel(QWidget):
             pm = QPixmap()
             if pm.loadFromData(svg_data, "SVG") and not pm.isNull():
                 self._btn_terminal.setIcon(QIcon(pm))
-        except Exception:
-            pass
-
-    def _current_file_dir(self) -> Path | None:
-        """Cartella del file corrente, usata come cwd iniziale del terminale."""
-        editor = self._mw._tab_manager.current_editor()
-        if editor is None:
-            return None
-        path = getattr(editor, "file_path", None) or getattr(editor, "_file_path", None)
-        if path is None:
-            return None
-        try:
-            return Path(path).parent
-        except (TypeError, ValueError):
-            return None
-
-    def _toggle_terminal(self, checked: bool) -> None:
-        """Mostra/nascondi il terminale integrato sotto l'output di compilazione."""
-        if not checked:
-            self._terminal_host.setVisible(False)
-            return
-
-        if self._terminal_panel is None:
-            from ui.terminal_panel import TerminalPanel
-
-            cwd = self._current_file_dir() or Path.home()
-            self._terminal_panel = TerminalPanel(self._terminal_host, cwd=cwd)
-            self._terminal_host_layout.addWidget(self._terminal_panel)
-
-        self._terminal_host.setVisible(True)
-
-        # Ridimensiona lo splitter (e, se serve, il dock) per dare al terminale
-        # uno spazio utilizzabile fin dal primo click.
-        total = max(self._output_splitter.height(), 340)
-        out_h = max(120, int(total * 0.55))
-        term_h = max(160, total - out_h)
-        self._output_splitter.setSizes([out_h, term_h])
-        try:
-            dock = getattr(self._mw, "_build_dock", None)
-            if dock is not None and dock.height() < total:
-                self._mw.resizeDocks([dock], [total], Qt.Orientation.Vertical)
         except Exception:
             pass
 
@@ -831,19 +759,42 @@ class BuildPanel(QWidget):
         if editor is None:
             return
 
-        interactive = self._btn_interactive.isChecked()
         from uuid import uuid4
         self._current_run_id = f"build_{uuid4().hex[:8]}"
-        self._bm.run(action, editor, run_id=self._current_run_id, interactive=interactive)
+        # La build parte dentro il terminale: output e prompt dei programmi
+        # compaiono qui e la tastiera è collegata al processo. Finita la build
+        # lo stesso pannello torna una shell. Senza WebEngine: log classico.
+        self.set_terminal_mode(True, replay=False)
+        in_terminal = self._terminal_tab.is_available()
+        if in_terminal:
+            rid = self._current_run_id
+            self._terminal_tab.attach_input(lambda data, r=rid: self._bm.send_input(r, data))
+        else:
+            self.set_terminal_mode(False)
+        if not self._bm.run(action, editor, run_id=self._current_run_id,
+                            interactive=in_terminal):
+            self._terminal_tab.detach_input()
 
     def _stop_current(self) -> None:
         self._bm.stop(self._current_run_id)
 
-    def _send_input(self) -> None:
-        text = self._input_edit.text()
-        if text:
-            self._bm.send_input(self._current_run_id, text + "\n")
-            self._input_edit.clear()
+    # ── Terminale al posto del log ────────────────────────────────────────────
+
+    def set_terminal_mode(self, on: bool, replay: bool = True) -> None:
+        """True: la shell prende il posto del log di compilazione."""
+        self._btn_terminal.setChecked(on)
+        if on:
+            self._view_stack.setCurrentWidget(self._terminal_tab)
+            self._terminal_tab.activate(
+                replay="\n".join(self._full_log) if replay else "")
+        else:
+            self._view_stack.setCurrentWidget(self._output)
+
+    def _on_terminal_toggled(self, checked: bool) -> None:
+        if checked:
+            self._mw.show_terminal()
+        else:
+            self.set_terminal_mode(False)
 
     @pyqtSlot(str, str)
     def _on_build_started(self, run_id: str, action: str) -> None:
@@ -868,7 +819,6 @@ class BuildPanel(QWidget):
         self._btn_run.setEnabled(False)
         self._btn_build.setEnabled(False)
         self._running_workers[run_id] = True
-        self._input_container.setVisible(self._btn_interactive.isChecked())
         self._status_bar.setText(
             tr("build_panel.in_progress", action=action.capitalize(), profile=self._current_profile)
         )
@@ -887,6 +837,11 @@ class BuildPanel(QWidget):
         self._pipeline_bar.setFormat(f"Pipeline: {step}/{total} — {name}")
 
     @pyqtSlot(str, str)
+    def _on_build_raw(self, run_id: str, chunk: str) -> None:
+        if run_id == self._current_run_id:
+            self._terminal_tab.feed_raw(chunk)
+
+    @pyqtSlot(str, str)
     def _append_output(self, run_id: str, line: str) -> None:
         if run_id != self._current_run_id:
             return
@@ -897,6 +852,8 @@ class BuildPanel(QWidget):
             self._full_log.append(f"... [{len(removed)} righe troncate] ...")
 
         self._full_log.append(line)
+        if not self._bm.worker_line_is_raw:
+            self._terminal_tab.feed(line)
 
         cursor = self._output.textCursor()
         cursor.movePosition(QTextCursor.MoveOperation.End)
@@ -927,8 +884,10 @@ class BuildPanel(QWidget):
         self._btn_stop.setEnabled(False)
         self._update_button_states(self._current_profile)
         self._pipeline_bar.setVisible(False)
-        self._input_container.setVisible(False)
         self._running_workers.pop(run_id, None)
+        self._terminal_tab.feed(
+            ("\x1b[32m\u2713 " if success else "\x1b[31m\u2717 ") + message + "\x1b[0m")
+        self._terminal_tab.detach_input()
 
         color_bg  = "#1e3a1e" if success else "#3a1e1e"
         color_fg  = "#4caf50" if success else "#f44747"

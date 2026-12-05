@@ -63,7 +63,6 @@ hidden_imports = [
     'plugins.richtext_plugin',
     'plugins.search_results_plugin',
     'plugins.spreadsheet_plugin',
-    'plugins.terminal_plugin',
     'plugins.websearch_plugin',
     # Core — lazy-imported inside functions
     'chardet',

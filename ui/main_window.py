@@ -133,7 +133,7 @@ _ICON_MAP: dict[str, str] = {
     "view_line_numbers": "list-ordered.svg", "view_whitespace": "pilcrow.svg",
     "view_eol": "corner-down-left.svg", "view_fold_margin": "list.svg",
     "view_minimap": "map.svg", "view_minimap_hover": "eye.svg",
-    "view_build_panel": "terminal.svg", "view_file_browser": "folder-tree.svg",
+    "view_build_panel": "terminal.svg", "view_terminal": "terminal.svg", "view_file_browser": "folder-tree.svg",
     "view_project_manager": "folder-tree.svg",
     "view_character_panel": "type.svg", "column_editor": "table.svg",
     "function_list": "list-tree.svg", "view_include_list": "list-checks.svg",
@@ -1576,6 +1576,7 @@ class MainWindow(QMainWindow):
         m.addAction(self._act("view_minimap",         "", self._toggle_minimap,         checkable=True, checked=s.get("editor/show_minimap", False)))
         m.addAction(self._act("view_minimap_hover",   "", self._toggle_minimap_hover,   checkable=True, checked=s.get("editor/minimap_hover_preview", False)))
         m.addAction(self._act("view_build_panel",     "Ctrl+`",       self._toggle_build_panel,     checkable=True, checked=getattr(self, "_build_dock", None) is not None and self._build_dock.isVisible()))
+        m.addAction(self._act("view_terminal",        "Ctrl+Shift+`", self.show_terminal))
         m.addAction(self._act("view_file_browser",    "Ctrl+Shift+E", self._toggle_file_browser,    checkable=True, checked=getattr(self, "_file_browser_dock", None) is not None and self._file_browser_dock.isVisible()))
         m.addAction(self._act("view_project_manager", "",             self._toggle_project_manager, checkable=True, checked=getattr(self, "_project_dock", None) is not None and self._project_dock.isVisible()))
         m.addAction(self._act("view_character_panel", "",             self._toggle_character_panel, checkable=True, checked=getattr(self, "_character_panel_dock", None) is not None and self._character_panel_dock.isVisible()))
@@ -2296,6 +2297,10 @@ class MainWindow(QMainWindow):
                 and not getattr(self, "_restoring_session", False)):
             self._load_deferred(editor)
 
+        tt = getattr(getattr(self, "_build_panel", None), "_terminal_tab", None)
+        if tt is not None:
+            tt.follow_editor(editor)
+
         # Il pannello Diagnostica mostra solo i problemi del documento attivo
         # e del suo progetto LaTeX, non quelli di tutta la cartella di lavoro.
         diag_panel = getattr(self, "_diag_panel", None)
@@ -3009,6 +3014,7 @@ class MainWindow(QMainWindow):
         self._autosave_file_to_backup(tab)
         # Notifica plugin: file aperto
         self._notify_plugins_file_opened(path)
+        self._build_panel._terminal_tab.follow_path(path)
         # Se il lexer non è stato rilevato dall'estensione, tenta il rilevamento
         # dal contenuto (shebang, magic numbers). Usa length() invece di text()
         # per non forzare in memoria l'intero contenuto di file enormi.
@@ -4369,6 +4375,17 @@ class MainWindow(QMainWindow):
             self._file_browser_dock.show()
         else:
             self._file_browser_dock.hide()
+
+    def show_terminal(self) -> None:
+        """Punto di ingresso unico per il terminale (menu, pulsante del build panel):
+        apre il pannello inferiore e trasforma l'area del log nella shell."""
+        self._build_dock.show()
+        self._bottom_tabs.setCurrentWidget(self._build_panel)
+        self._build_panel.set_terminal_mode(True)
+
+    def close_terminal(self) -> None:
+        """Dopo "Ferma": la shell è terminata, l'area torna a mostrare il log."""
+        self._build_panel.set_terminal_mode(False)
 
     def _toggle_project_manager(self, checked: bool) -> None:
         if checked:

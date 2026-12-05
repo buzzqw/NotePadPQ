@@ -392,10 +392,14 @@ class BuildWorker(SafeQThread):
             _terminate_process_tree(self._proc)
 
 
+_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
+
+
 class InteractiveBuildWorker(SafeQThread):
     """Thread per build interattive con PTY (pseudo-terminale)."""
 
     output_line  = pyqtSignal(str)
+    output_raw   = pyqtSignal(str)   # chunk grezzi (con ANSI e prompt parziali) per xterm
     finished_ok  = pyqtSignal(float)
     finished_err = pyqtSignal(int)
     stopped      = pyqtSignal()
@@ -426,6 +430,10 @@ class InteractiveBuildWorker(SafeQThread):
             self._state = state
             self.state_changed.emit(state)
 
+    def _emit_line(self, text: str) -> None:
+        """Le righe del log sono testo pulito: niente sequenze ANSI del pty."""
+        self.output_line.emit(_ANSI_RE.sub("", text))
+
     def send_input(self, text: str) -> None:
         self._input_queue.put(text)
 
@@ -449,6 +457,14 @@ class InteractiveBuildWorker(SafeQThread):
 
         try:
             master_fd, slave_fd = pty.openpty()
+            try:
+                import fcntl
+                import struct
+                import termios
+                fcntl.ioctl(slave_fd, termios.TIOCSWINSZ,
+                            struct.pack("HHHH", 30, 120, 0, 0))
+            except Exception:
+                pass
             try:
                 self._proc = subprocess.Popen(
                     self._command if isinstance(self._command, list)
@@ -494,9 +510,9 @@ class InteractiveBuildWorker(SafeQThread):
                         timed_out = True
                         _terminate_process_tree(self._proc)
                         if pending_output:
-                            self.output_line.emit(pending_output.rstrip("\r\n"))
+                            self._emit_line(pending_output.rstrip("\r\n"))
                             pending_output = ""
-                        self.output_line.emit(
+                        self._emit_line(
                             tr("build.timeout", seconds=f"{self._timeout:g}",
                                default="Build timed out after {seconds}s.")
                         )
@@ -529,19 +545,22 @@ class InteractiveBuildWorker(SafeQThread):
                             if not chunk:
                                 pending_output += decoder.decode(b"", final=True)
                                 if pending_output:
-                                    self.output_line.emit(pending_output.rstrip("\r\n"))
+                                    self._emit_line(pending_output.rstrip("\r\n"))
                                     pending_output = ""
                                 break
-                            pending_output += decoder.decode(chunk)
+                            piece = decoder.decode(chunk)
+                            if piece:
+                                self.output_raw.emit(piece)
+                            pending_output += piece
                             while "\n" in pending_output:
                                 line, pending_output = pending_output.split("\n", 1)
-                                self.output_line.emit(line.rstrip("\r"))
+                                self._emit_line(line.rstrip("\r"))
                         except Exception:
                             break
 
                 if pending_output and not timed_out:
                     # A process may exit after writing a final unterminated line.
-                    self.output_line.emit(pending_output.rstrip("\r\n"))
+                    self._emit_line(pending_output.rstrip("\r\n"))
                     pending_output = ""
 
                 self._proc.wait()
@@ -582,7 +601,7 @@ class InteractiveBuildWorker(SafeQThread):
                         pass
 
         except Exception as e:
-            self.output_line.emit(tr("build.error_prefix", error=str(e)))
+            self._emit_line(tr("build.error_prefix", error=str(e)))
             self._outcome = ("error", -1)
             self._set_state(BUILD_STATE_FAILED)
             self.finished_err.emit(-1)
@@ -658,7 +677,7 @@ class InteractiveBuildWorker(SafeQThread):
                 if self._timeout is not None and time.monotonic() - start >= self._timeout:
                     timed_out = True
                     _terminate_process_tree(self._proc)
-                    self.output_line.emit(
+                    self._emit_line(
                         tr("build.timeout", seconds=f"{self._timeout:g}",
                            default="Build timed out after {seconds}s.")
                     )
@@ -670,7 +689,7 @@ class InteractiveBuildWorker(SafeQThread):
                 if line is None:
                     stream_closed = True
                 else:
-                    self.output_line.emit(line.rstrip())
+                    self._emit_line(line.rstrip())
 
             self._proc.wait()
             elapsed = time.monotonic() - start
@@ -692,7 +711,7 @@ class InteractiveBuildWorker(SafeQThread):
                 self.finished_err.emit(self._proc.returncode)
 
         except Exception as e:
-            self.output_line.emit(tr("build.error_prefix", error=str(e)))
+            self._emit_line(tr("build.error_prefix", error=str(e)))
             self._outcome = ("error", -1)
             self._set_state(BUILD_STATE_FAILED)
             self.finished_err.emit(-1)
@@ -806,6 +825,9 @@ class BuildManager(QObject):
 
     build_started = pyqtSignal(str, str)
     build_output  = pyqtSignal(str, str)
+    # Chunk grezzi del pty (run_id, testo): per mostrare la build in un terminale.
+    build_raw     = pyqtSignal(str, str)
+    worker_line_is_raw = False
     build_done    = pyqtSignal(str, bool, str)
     build_errors  = pyqtSignal(str, list)
     pipeline_step = pyqtSignal(str, int, int, str)
@@ -1660,7 +1682,20 @@ class BuildManager(QObject):
         worker.output_line.connect(
             lambda line, w=worker: w._output_tail.append(line)
         )
-        worker.output_line.connect(lambda line, rid=run_id: self.build_output.emit(rid, line))
+        raw_capable = isinstance(worker, InteractiveBuildWorker) and _has_pty() and not IS_WINDOWS
+        if raw_capable:
+            worker.output_raw.connect(lambda text, rid=run_id: self.build_raw.emit(rid, text))
+
+        def _forward_line(line, rid=run_id, raw=raw_capable):
+            # worker_line_is_raw: la riga è già arrivata via build_raw, chi
+            # mostra l'output in un terminale non deve duplicarla.
+            self.worker_line_is_raw = raw
+            try:
+                self.build_output.emit(rid, line)
+            finally:
+                self.worker_line_is_raw = False
+
+        worker.output_line.connect(_forward_line)
         if hasattr(worker, "state_changed"):
             worker.state_changed.connect(
                 lambda state, rid=run_id: self._set_build_state(rid, state)

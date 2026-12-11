@@ -16,11 +16,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtWidgets import QApplication
 
 from ui.function_list import (
+    _get_parser,
+    _is_multifile_latex,
     _JsonParser,
     _LaTeXParser,
     _MultiFileParser,
-    _get_parser,
-    _is_multifile_latex,
 )
 
 

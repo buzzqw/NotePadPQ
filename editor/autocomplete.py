@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from array import array
 from bisect import bisect_left
 from enum import IntFlag, auto
@@ -51,6 +52,11 @@ class AutoCompleteLevel(IntFlag):
 # ─── Dizionari API statici ────────────────────────────────────────────────────
 # Ogni voce: "nome?N\ndoc" dove N = tipo icona QScintilla (0-8)
 # oppure semplicemente "nome" per voci senza tipo
+
+# Worker API/doc-words parcheggiati allo shutdown del manager (che può
+# avvenire dentro editor.destroyed): il set di modulo li tiene vivi finché
+# non terminano, invece di riaggiungerli a un manager in distruzione.
+_ORPHANED_API_WORKERS: set = set()
 
 _API_PYTHON: list[str] = [
     # builtins
@@ -1174,12 +1180,7 @@ class AutoCompleteManager(QObject):
         self._local_completion_terms = list(terms)
         if not terms:
             return
-        api = QsciAPIs(lexer)
-        for term in terms:
-            api.add(term)
-        api.prepare()
-        lexer.setAPIs(api)
-        self._api = api
+        self._install_api_terms(lexer, terms)
 
     def _rebuild_api(self) -> None:
         """Avvia un worker asincrono per ricostruire le API di autocompletamento.
@@ -1240,12 +1241,36 @@ class AutoCompleteManager(QObject):
         lexer = self._editor.lexer()
         if lexer is None:
             return
-        api = QsciAPIs(lexer)
+        self._install_api_terms(lexer, terms)
+
+    def _install_api_terms(self, lexer, terms: list) -> None:
+        """Installa `terms` in un unico QsciAPIs riutilizzato.
+
+        Prima ogni rebuild creava un nuovo QsciAPIs(lexer) senza distruggere
+        il precedente: i figli del lexer crescevano a ogni pausa di
+        digitazione (rebuild timer-driven), con la stessa lista di termini
+        reindicizzata in oggetti duplicati."""
+        old = self._api
+        try:
+            reusable = old is not None and old.parent() is lexer
+        except RuntimeError:
+            reusable = False
+        if reusable:
+            api = old
+            api.clear()
+        else:
+            api = QsciAPIs(lexer)
         for term in terms:
             api.add(term)
         api.prepare()
         lexer.setAPIs(api)
         self._api = api
+        if old is not None and old is not api:
+            try:
+                old.setParent(None)
+                old.deleteLater()
+            except RuntimeError:
+                pass
 
     def _on_latex_cache(self, labels: list, bibtex: list, hypertargets: list,
                         environments: list, gen: int) -> None:
@@ -2105,6 +2130,7 @@ class AutoCompleteManager(QObject):
             return False
         try:
             from PyQt6.Qsci import QsciScintilla
+
             from editor.lexer_latex_custom import S_COMMENT, S_VERBATIM
             position = editor.SendScintilla(QsciScintilla.SCI_GETCURRENTPOS)
             style = editor.SendScintilla(
@@ -2986,6 +3012,9 @@ class AutoCompleteManager(QObject):
         workers.extend(self._old_doc_words_workers)
         self._old_doc_words_workers.clear()
         seen = set()
+        # Budget TOTALE di attesa (~1s), non 1s per worker: shutdown è
+        # collegato a editor.destroyed, dentro la distruzione del widget.
+        deadline = time.monotonic() + 1.0
         for worker in workers:
             if worker in seen:
                 continue
@@ -2993,12 +3022,14 @@ class AutoCompleteManager(QObject):
             try:
                 worker.cancel()
                 if worker.isRunning():
-                    worker.wait(1000)
+                    remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+                    worker.wait(remaining_ms)
                 if not worker.isRunning():
                     worker.deleteLater()
                 else:
-                    worker.finished.connect(self._forget_api_workers)
-                    self._old_api_workers.append(worker)
+                    _ORPHANED_API_WORKERS.add(worker)
+                    worker.finished.connect(
+                        lambda w=worker: _ORPHANED_API_WORKERS.discard(w))
             except RuntimeError:
                 pass
 

@@ -437,36 +437,42 @@ def main():
             win._mark_manager = MultiMarkManager.install_into_main_window(win)
         except Exception as e:
             print(f"[main] SmartHighlight: {e}")
+            traceback.print_exc()
 
         try:
             from ui.incremental_search import IncrementalSearchBar
             win._inc_search = IncrementalSearchBar.install(win)
         except Exception as e:
             print(f"[main] IncrementalSearch: {e}")
+            traceback.print_exc()
 
         try:
             from ui.function_list import install as install_function_list
             install_function_list(win)
         except Exception as e:
             print(f"[main] FunctionList: {e}")
+            traceback.print_exc()
 
         try:
             from ui.include_list import install as install_include_list
             install_include_list(win)
         except Exception as e:
             print(f"[main] IncludeList: {e}")
+            traceback.print_exc()
 
         try:
             from ui.json_xml_panel import install as install_json_xml
             install_json_xml(win)
         except Exception as e:
             print(f"[main] JsonXmlPanel: {e}")
+            traceback.print_exc()
 
         try:
             from ui.git_blame_inline import install as install_git_blame
             install_git_blame(win)
         except Exception as e:
             print(f"[main] GitBlameInline: {e}")
+            traceback.print_exc()
 
         # Ripristina layout dock/toolbar dopo che tutti i dock sono stati
         # aggiunti dai plugin (200 ms lasciano a Qt il tempo di completare
@@ -481,8 +487,9 @@ def main():
                     print(f"[main] restore_ui_state: {e}")
 
             _QT.singleShot(200, _restore_layout)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[main] restore_ui_state scheduling: {e}", file=sys.stderr)
+            traceback.print_exc()
 
         # I plugin registrano i propri handler di apertura (spreadsheet,
         # richtext, PDF, ecc.) durante load_all_deferred(). Ripristinare prima
@@ -494,8 +501,9 @@ def main():
                 try:
                     from core.session import Session
                     restored = Session.instance().restore(win)
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"[main] restore sessione: {e}", file=sys.stderr)
+                    traceback.print_exc()
 
             if files_from_cli:
                 win.open_files(files_from_cli)

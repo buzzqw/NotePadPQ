@@ -751,7 +751,10 @@ class PdfViewerWidget(QWidget):
             self._load_fitz(path)
         elif WEBENGINE_OK and self._view:
             self._view.setUrl(QUrl.fromLocalFile(str(path.resolve())))
-            self._view.loadFinished.connect(self._on_webengine_loaded)
+            # UniqueConnection: _load è richiamato a ogni apertura e senza
+            # questo lo slot veniva invocato N volte per caricamento.
+            self._view.loadFinished.connect(
+                self._on_webengine_loaded, Qt.ConnectionType.UniqueConnection)
 
     def _load_fitz(self, path: Path) -> None:
         try:

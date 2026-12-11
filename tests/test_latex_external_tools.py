@@ -1,4 +1,5 @@
 import io
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -28,7 +29,12 @@ class _FakeProcess:
         self.returncode = -9
 
     def wait(self, timeout=None):
+        # Come Popen.wait(timeout=...) reale: solleva TimeoutExpired se il
+        # processo è ancora in esecuzione (il fake precedente "usciva"
+        # subito, nascondendo i percorsi di timeout).
         if self.returncode is None:
+            if timeout is not None:
+                raise subprocess.TimeoutExpired("tool", timeout)
             self.returncode = self._exit_code
         return self.returncode
 

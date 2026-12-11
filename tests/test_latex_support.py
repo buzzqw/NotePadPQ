@@ -424,16 +424,18 @@ class LaTeXLexerIncrementalCacheTest(unittest.TestCase):
         essere IDENTICO a quello di una riscansione completa dallo zero —
         la potatura non deve lasciare stato stantio dopo il punto di edit."""
         lines = [r"\documentclass{article}", r"\begin{document}"]
-        for i in range(40):
-            lines.append(f"Text line {i} with $m_{i}$ math end.")
+        # Righe lunghe (~800 byte): con la spaziatura checkpoint di 4KB servono
+        # >120KB di documento per avere >30 checkpoint (sanity cache sotto).
+        for i in range(200):
+            lines.append(f"Text line {i} with $m_{i}$ math end. " + "x" * 760)
         lines.append(r"\end{document}")
         before_text = ("\n".join(lines) + "\n").encode("ascii")
 
-        # Rimuove il '$' di chiusura sulla riga "Text line 35": da lì in poi
+        # Rimuove il '$' di chiusura sulla riga "Text line 195": da lì in poi
         # il documento resta in modalità 'dollar' aperta fino a EOF, quindi
         # tutte le righe successive vanno reinterpretate diversamente.
         after_lines = list(lines)
-        after_lines[37] = after_lines[37].replace("$m_35$", "$m_35", 1)
+        after_lines[197] = after_lines[197].replace("$m_195$", "$m_195", 1)
         after_text = ("\n".join(after_lines) + "\n").encode("ascii")
         self.assertNotEqual(before_text, after_text)
 
@@ -447,9 +449,14 @@ class LaTeXLexerIncrementalCacheTest(unittest.TestCase):
         lexer = LaTeXLexer()
         lexer.startStyling = mock.Mock()
         lexer.setStyling = mock.Mock()
-        lexer._style_with_state(0, len(before_text), before_text)
+        # Styling a finestre (come le viewport successive reali): una sola
+        # chiamata copre al massimo _MAX_STYLE_BYTES (8KB), e i checkpoint
+        # sono spaziati di 4KB — servono più passate per popolare la cache.
+        for _start in range(0, len(before_text), 8000):
+            lexer._style_with_state(
+                _start, min(_start + 8000, len(before_text)), before_text)
 
-        # Sanity: sono stati cachati molti checkpoint (uno per riga), non solo
+        # Sanity: sono stati cachati molti checkpoint (spaziati 4KB), non solo
         # {0: default} — altrimenti il test non eserciterebbe davvero la cache.
         self.assertGreater(len(lexer._state_cache), 30)
         checkpoints_before_edit = {p for p in lexer._state_cache if p <= edit_position}
@@ -471,12 +478,14 @@ class LaTeXLexerIncrementalCacheTest(unittest.TestCase):
         safe = lexer.startStyling.call_args.args[0]
         incremental_styles = self._expand_styles(lexer.setStyling)
 
-        _, safe_gt, ground_styles = self._styled_lexer(after_text, 0, len(after_text))
-        self.assertEqual(safe_gt, 0)
-
-        region = ground_styles[safe:safe + len(incremental_styles)]
+        # Ground truth: lexer vergine che parte dallo stesso `safe` (una sola
+        # passata copre al più _MAX_STYLE_BYTES: da 0 arriverebbe solo alla
+        # prima finestra, che non include la regione dell'edit).
+        _, safe_gt, ground_styles = self._styled_lexer(
+            after_text, safe, len(after_text))
+        self.assertEqual(safe_gt, safe)
         self.assertEqual(
-            incremental_styles, region,
+            incremental_styles, ground_styles,
             "la potatura incrementale della cache produce un highlighting diverso "
             "da una riscansione completa: dopo l'edit la cache contiene stato stantio",
         )

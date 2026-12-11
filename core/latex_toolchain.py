@@ -62,6 +62,7 @@ class ToolInfo:
 
 _CACHE: dict[tuple[str, str], dict[str, ToolInfo]] = {}
 _CACHE_LOCK = RLock()
+_MAX_CACHE_ENTRIES = 16
 
 
 def _context_key(context: str | os.PathLike[str] | None) -> str:
@@ -154,8 +155,17 @@ def detect_latex_toolchain(
     with _CACHE_LOCK:
         if not refresh and cache_key in _CACHE:
             return dict(_CACHE[cache_key])
-        report = _detect(path_value, timeout)
+    # Probe FUORI dal lock: _detect lancia fino a ~16 subprocess; tenere il
+    # lock per tutta la durata serializzava ogni chiamante per secondi.
+    report = _detect(path_value, timeout)
+    with _CACHE_LOCK:
+        if not refresh and cache_key in _CACHE:
+            return dict(_CACHE[cache_key])
         _CACHE[cache_key] = report
+        # Bound: i context sono anche path di progetto, senza limite la
+        # cache cresce per ogni progetto mai aperto nella sessione.
+        while len(_CACHE) > _MAX_CACHE_ENTRIES:
+            _CACHE.pop(next(iter(_CACHE)))
         return dict(report)
 
 

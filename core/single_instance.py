@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from collections.abc import Callable
 
 from PyQt6 import sip
@@ -57,7 +58,14 @@ class SingleInstance(QObject):
                 return False
             sock.flush()
             ack_data = bytes(sock.readAll())
-            while b"\n" not in ack_data and sock.waitForReadyRead(self._ACK_TIMEOUT_MS):
+            # Deadline TOTALE + cap: un primario rotto che manda byte a
+            # gocce senza "\n" non deve tenere la seconda istanza appesa
+            # in avvio all'infinito (ogni wait resettava il timeout).
+            deadline = time.monotonic() + self._ACK_TIMEOUT_MS / 1000
+            while b"\n" not in ack_data and len(ack_data) <= self._MAX_PAYLOAD_BYTES:
+                remaining_ms = int((deadline - time.monotonic()) * 1000)
+                if remaining_ms <= 0 or not sock.waitForReadyRead(remaining_ms):
+                    break
                 ack_data += bytes(sock.readAll())
             try:
                 ack_line = ack_data.split(b"\n", 1)[0]

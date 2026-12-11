@@ -5,7 +5,9 @@ NotePadPQ
 """
 from __future__ import annotations
 
+import os
 import re
+import signal
 import subprocess
 import threading
 from collections.abc import Callable
@@ -35,16 +37,36 @@ class _GitThread(SafeQThread):
         with self._lock:
             return self._cancelled
 
+    @staticmethod
+    def _signal_group(process, sig) -> None:
+        """Invia `sig` all'intero process group (hook git inclusi).
+
+        Senza process group un hook che ha spawnato figli li lascia
+        ereditare stdout/stderr: il terminate() sul solo processo diretto
+        non basta a sbloccare communicate()."""
+        try:
+            if hasattr(os, "killpg"):
+                os.killpg(os.getpgid(process.pid), sig)
+            elif sig == signal.SIGTERM:
+                process.terminate()
+            else:
+                process.kill()
+        except Exception:
+            try:
+                if sig == signal.SIGTERM:
+                    process.terminate()
+                else:
+                    process.kill()
+            except Exception:
+                pass
+
     def cancel(self) -> None:
         """Terminate a running command and suppress a result callback."""
         with self._lock:
             self._cancelled = True
             process = self._process
         if process is not None and process.poll() is None:
-            try:
-                process.terminate()
-            except OSError:
-                pass
+            self._signal_group(process, signal.SIGTERM)
 
     def run(self) -> None:
         if self.cancelled:
@@ -59,12 +81,13 @@ class _GitThread(SafeQThread):
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                start_new_session=True,
             )
             with self._lock:
                 self._process = process
                 cancelled = self._cancelled
             if cancelled:
-                process.terminate()
+                self._signal_group(process, signal.SIGTERM)
             out, err = process.communicate(timeout=self._timeout)
             if self.cancelled:
                 return
@@ -77,11 +100,13 @@ class _GitThread(SafeQThread):
                 self.result_ready.emit(-1, "", "git not found in PATH")
         except subprocess.TimeoutExpired:
             if process is not None:
+                self._signal_group(process, signal.SIGKILL)
                 try:
-                    process.kill()
-                except OSError:
+                    # communicate() SENZA timeout qui riappenderebbe il
+                    # thread per sempre se un figlio eredita le pipe.
+                    process.communicate(timeout=5)
+                except Exception:
                     pass
-                process.communicate()
             if not self.cancelled:
                 self.result_ready.emit(-1, "", "Timeout")
         except Exception as e:
@@ -426,10 +451,9 @@ class GitFramework:
         """
         args = ["commit", "-m", message]
         if files:
-            if not self.stage_files(list(files)):
-                if callback:
-                    callback(False, "Stage fallito")
-                return
+            # Niente ``git add`` sincrono prima: ``git commit -- <paths>``
+            # commette già il contenuto corrente dei file indicati
+            # (pathspec commit), senza bloccare il thread chiamante (UI).
             args += ["--"] + list(files)
         def _cb(rc, out, err):
             ok = rc == 0

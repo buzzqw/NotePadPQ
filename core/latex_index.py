@@ -316,6 +316,7 @@ class LatexIndex:
 
 _MAX_INDEX_CACHE = 4
 _MAX_SOURCE_CACHE = 64
+_MAX_PROJECT_PATHS_CACHE = 32
 
 
 class LatexAnalysisCache:
@@ -333,6 +334,7 @@ class LatexAnalysisCache:
         self._indexes: dict[tuple, LatexIndex] = {}
         self._order: list[tuple] = []
         self._project_paths: dict[Path, tuple] = {}
+        self._project_path_order: list[Path] = []
         # Per-source scans keyed by (path, text hash, length): rebuilding a
         # multi-file project reuses the scans of files that did not change.
         self._sources: dict[tuple, SourceScan] = {}
@@ -383,6 +385,11 @@ class LatexAnalysisCache:
     def put_paths(self, current: Path, value: tuple) -> None:
         with self._lock:
             self._project_paths[current] = value
+            if current in self._project_path_order:
+                self._project_path_order.remove(current)
+            self._project_path_order.append(current)
+            while len(self._project_path_order) > _MAX_PROJECT_PATHS_CACHE:
+                self._project_paths.pop(self._project_path_order.pop(0), None)
 
     @property
     def build_lock(self) -> threading.Lock:
@@ -394,11 +401,14 @@ class LatexAnalysisCache:
                 self._indexes.clear()
                 self._order.clear()
                 self._project_paths.clear()
+                self._project_path_order.clear()
                 self._sources.clear()
                 self._source_order.clear()
                 return
             resolved = Path(path).resolve()
             self._project_paths.pop(resolved, None)
+            if resolved in self._project_path_order:
+                self._project_path_order.remove(resolved)
             for key in list(self._order):
                 index = self._indexes.get(key)
                 if index is not None and any(

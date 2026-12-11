@@ -42,6 +42,7 @@ from PyQt6.QtCore import QObject, pyqtSignal
 
 from core.diagnostics import profile_operation
 from core.latex_project import get_output_directory
+from core.persistence import atomic_write_json
 from core.platform import IS_WINDOWS, get_config_dir, get_default_shell, get_shell_exec_flag
 from core.qt_thread import SafeQThread
 from i18n.i18n import tr
@@ -89,6 +90,7 @@ def _terminate_process_tree(proc: subprocess.Popen, grace_seconds: float = 1.0) 
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 check=False,
+                timeout=5,
             )
         else:
             os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
@@ -106,6 +108,50 @@ def _terminate_process_tree(proc: subprocess.Popen, grace_seconds: float = 1.0) 
             proc.terminate()
         except OSError:
             pass
+
+
+_RERUN_HINT_RE = re.compile(
+    r"Rerun to get cross-references right|Label\(s\) may have changed"
+    r"|Rerun LaTeX|\(re\)run\s+LaTeX|rerun[^\n]*cross-references",
+    re.IGNORECASE,
+)
+_RERUN_SELF_MANAGING = ("latexmk", "tectonic", "arara")
+_RERUN_ENGINES_RE = re.compile(
+    r"\b(pdflatex|xelatex|lualatex|pdftex|xetex|luatex|platex|uplatex|latex)\b",
+    re.IGNORECASE,
+)
+_MAX_AUTO_RERUNS = 3
+
+
+def _needs_rerun(text: str) -> bool:
+    """True se il log/output chiede esplicitamente un altro passaggio."""
+    return bool(text) and _RERUN_HINT_RE.search(text) is not None
+
+
+def _wait_bounded(proc: subprocess.Popen, *, start: float, timeout: float | None) -> None:
+    """Attende la fine del processo con un tetto temporale.
+
+    Dopo la chiusura di stdout il loop di lettura esce: un processo che
+    chiude lo stream ma non termina (o un figlio che eredita la pipe)
+    lascerebbe un ``wait()`` senza timeout appeso per sempre — anche con
+    il timeout di build impostato. Alla scadenza si termina l'albero."""
+    if timeout is not None:
+        wait_seconds = max(0.5, timeout - (time.monotonic() - start))
+    else:
+        wait_seconds = 30.0  # stream chiuso: il processo dovrebbe uscire
+    try:
+        proc.wait(timeout=wait_seconds)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    _terminate_process_tree(proc)
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+    if proc.returncode is None:
+        # Non reapabile: evita float(None) nei rami di esito a valle.
+        proc.returncode = -1
 
 
 def _command_needs_shell(command: str) -> bool:
@@ -360,7 +406,7 @@ class BuildWorker(SafeQThread):
                 else:
                     self.output_line.emit(line.rstrip())
 
-            self._proc.wait()
+            _wait_bounded(self._proc, start=start, timeout=self._timeout)
             elapsed = time.monotonic() - start
 
             if timed_out:
@@ -563,7 +609,7 @@ class InteractiveBuildWorker(SafeQThread):
                     self._emit_line(pending_output.rstrip("\r\n"))
                     pending_output = ""
 
-                self._proc.wait()
+                _wait_bounded(self._proc, start=start, timeout=self._timeout)
                 elapsed = time.monotonic() - start
                 if timed_out:
                     self._outcome = ("timeout", self._timeout or elapsed)
@@ -691,7 +737,7 @@ class InteractiveBuildWorker(SafeQThread):
                 else:
                     self._emit_line(line.rstrip())
 
-            self._proc.wait()
+            _wait_bounded(self._proc, start=start, timeout=self._timeout)
             elapsed = time.monotonic() - start
             if timed_out:
                 self._outcome = ("timeout", self._timeout or elapsed)
@@ -894,10 +940,7 @@ class BuildManager(QObject):
         if self._profile_overrides:
             profiles_to_save["__overrides__"] = dict(self._profile_overrides)
         try:
-            self._profiles_path().write_text(
-                json.dumps(profiles_to_save, ensure_ascii=False, indent=2),
-                encoding="utf-8"
-            )
+            atomic_write_json(self._profiles_path(), profiles_to_save)
         except Exception as e:
             print(f"[build_manager] Errore salvataggio profili: {e}")
 
@@ -1274,8 +1317,17 @@ class BuildManager(QObject):
             self.release_build_context(run_id)
             return False
 
+        # Backend rilevato UNA volta sola (prima: _configure_* e il blocco
+        # env lo ricalcolavano entrambi, ognuno rileggendo l'intero progetto);
+        # il contenuto è quello già letto all'inizio di run(), non una
+        # nuova copia integrale del buffer per chiamata.
+        bib_backend = None
+        if latex_context:
+            _be = str(profile.get("bib_backend", "auto")).lower().strip()
+            bib_backend = _be if _be != "auto" else self.detect_bibliography_backend(
+                latex_context.root, content)
         command = self._configure_bibliography_command(
-            command, profile, latex_context, editor.get_content())
+            command, profile, latex_context, content, backend=bib_backend)
 
         if file_path.suffix.lower() in {".tex", ".ltx", ".latex"} and Settings.instance().get("build/draft_mode", False):
             command = self._add_draftmode_flag(command)
@@ -1290,7 +1342,7 @@ class BuildManager(QObject):
                 nomencl_command,
                 quote_command,
             )
-            auxiliary = detect_latex_auxiliary_tools(editor.get_content())
+            auxiliary = detect_latex_auxiliary_tools(content)
             if auxiliary:
                 output = latex_context.output_directory
                 auxiliary_pipeline = [{"name": "LaTeX", "cmd": command,
@@ -1319,12 +1371,8 @@ class BuildManager(QObject):
             output_dir=latex_context.output_directory if latex_context else None,
             root_file=latex_context.root if latex_context else None,
         )
-        if latex_context:
-            backend = str(profile.get("bib_backend", "auto")).lower().strip()
-            if backend == "auto":
-                backend = self.detect_bibliography_backend(
-                    latex_context.root, editor.get_content())
-            env["NOTEPADPQ_BIB_BACKEND"] = backend
+        if latex_context and bib_backend is not None:
+            env["NOTEPADPQ_BIB_BACKEND"] = bib_backend
 
         post_hook = profile.get("post_hook", "")
 
@@ -1390,30 +1438,40 @@ class BuildManager(QObject):
             texts.append(root_text)
         try:
             from core.latex_project import collect_included_files
-            texts.extend(
-                path.read_text(encoding="utf-8", errors="replace")
-                for path in collect_included_files(root_file)
-                if path != root_file and path.is_file()
-            )
+            for path in collect_included_files(root_file):
+                if path == root_file or not path.is_file():
+                    continue
+                try:
+                    texts.append(read_cached_text(path))
+                except OSError:
+                    continue
         except OSError:
             pass
-        code = "\n".join(strip_latex_comments(text) for text in texts)
-        biblatex = re.search(
-            r"\\usepackage\s*(?:\[([^]]*)\])?\s*\{biblatex\}", code,
-            re.IGNORECASE,
-        )
+
+        def _search(pattern: str):
+            # Ricerca sequenziale per file: niente join+strip dell'intero
+            # progetto materializzato in una sola stringa copia.
+            for text in texts:
+                match = re.search(pattern, strip_latex_comments(text),
+                                  re.IGNORECASE)
+                if match:
+                    return match
+            return None
+
+        biblatex = _search(r"\\usepackage\s*(?:\[([^]]*)\])?\s*\{biblatex\}")
         if biblatex:
             options = (biblatex.group(1) or "").lower()
             if re.search(r"backend\s*=\s*bibtex", options):
                 return "bibtex"
             return "biber"
-        if re.search(r"\\(?:bibliography|bibliographystyle)\b", code):
+        if _search(r"\\(?:bibliography|bibliographystyle)\b"):
             return "bibtex"
         return "none"
 
     @classmethod
     def _configure_bibliography_command(cls, command: str, profile: dict,
-                                         context, current_content: str) -> str:
+                                         context, current_content: str,
+                                         backend: str | None = None) -> str:
         """Configura solo le opzioni latexmk realmente supportate.
 
         BibTeX può essere forzato con ``-bibtex``; Biber viene rilevato da
@@ -1421,9 +1479,10 @@ class BuildManager(QObject):
         """
         if "latexmk" not in command.lower() or not context:
             return command
-        backend = str(profile.get("bib_backend", "auto")).lower().strip()
-        if backend == "auto":
-            backend = cls.detect_bibliography_backend(context.root, current_content)
+        if backend is None:
+            backend = str(profile.get("bib_backend", "auto")).lower().strip()
+            if backend == "auto":
+                backend = cls.detect_bibliography_backend(context.root, current_content)
         if backend == "bibtex" and "-bibtex" not in command:
             return re.sub(r"(\blatexmk\b)", r"\1 -bibtex", command,
                           count=1, flags=re.IGNORECASE)
@@ -1435,7 +1494,7 @@ class BuildManager(QObject):
     def _run_pipeline(self, run_id: str, pipeline: list, file_path: Path,
                       editor, profile: dict, interactive: bool,
                       output_dir: Path | None = None, announce: bool = True,
-                      latex_retry_attempt: int = 0) -> bool:
+                      latex_retry_attempt: int = 0, rerun_attempt: int = 0) -> bool:
         command = self._expand_profile_command(
             pipeline[0].get("cmd", ""), file_path, editor, output_dir=output_dir)
         env = self._build_env(file_path, profile, output_dir=output_dir)
@@ -1444,9 +1503,10 @@ class BuildManager(QObject):
             self.build_started.emit(run_id, "pipeline")
         self.pipeline_step.emit(run_id, 1, len(pipeline), pipeline[0].get("name", "Step 1"))
         self.build_output.emit(run_id, tr("build.pipeline_started",
-                                          step=pipeline[0].get("name", ""),
+                                          step=1,
                                           total=len(pipeline),
-                                          default="Pipeline [{step}/{total}] started"))
+                                          name=pipeline[0].get("name", "Step 1"),
+                                          default="Pipeline [{step}/{total}] {name} started"))
 
         def configure_worker(worker: BuildWorker | InteractiveBuildWorker) -> None:
             worker._pipeline_index = 0
@@ -1460,6 +1520,7 @@ class BuildManager(QObject):
             worker._latex_retry_meta = {
                 "kind": "pipeline",
                 "attempt": latex_retry_attempt,
+                "rerun_attempt": rerun_attempt,
                 "pipeline": pipeline,
                 "file_path": file_path,
                 "editor": editor,
@@ -1579,7 +1640,7 @@ class BuildManager(QObject):
                 profile: dict, file_path: Path, editor,
                 interactive: bool, pre_hook: str = "", post_hook: str = "",
                 output_dir: Path | None = None, announce: bool = True,
-                latex_retry_attempt: int = 0) -> bool:
+                latex_retry_attempt: int = 0, rerun_attempt: int = 0) -> bool:
 
         from config.settings import Settings
         self._set_build_state(run_id, BUILD_STATE_QUEUED)
@@ -1620,6 +1681,7 @@ class BuildManager(QObject):
                 worker._latex_retry_meta = {
                     "kind": "direct",
                     "attempt": latex_retry_attempt,
+                    "rerun_attempt": rerun_attempt,
                     "command": cmd,
                     "cwd": cwd,
                     "env": env,
@@ -1825,6 +1887,73 @@ class BuildManager(QObject):
             )
         return True
 
+    def _maybe_rerun_latex(self, run_id: str,
+                           worker: BuildWorker | InteractiveBuildWorker) -> bool:
+        """Rerun automatico per i motori a passaggio singolo (parità TeXstudio).
+
+        Se il log chiede un altro passaggio ("Rerun to get cross-references
+        right", "Label(s) may have changed"), rilancia lo stesso comando
+        fino a _MAX_AUTO_RERUNS volte. latexmk/tectonic/arara gestiscono già
+        i passaggi multipli da soli e sono esclusi, come le pipeline
+        (sequenze esplicite dell'utente) e le build interattive PTY.
+        """
+        outcome = getattr(worker, "_outcome", None) or ()
+        if not outcome or outcome[0] != "ok":
+            return False
+        meta = getattr(worker, "_latex_retry_meta", None)
+        if not isinstance(meta, dict) or meta.get("kind") != "direct":
+            return False
+        if meta.get("interactive"):
+            return False
+        attempt = int(meta.get("rerun_attempt", 0) or 0)
+        if attempt >= _MAX_AUTO_RERUNS:
+            return False
+        from config.settings import Settings
+        if not Settings.instance().get("build/auto_rerun", True):
+            return False
+        file_path = meta.get("file_path")
+        if not file_path or Path(file_path).suffix.lower() not in {".tex", ".ltx", ".latex"}:
+            return False
+        command = meta.get("command", "")
+        command_text = " ".join(command) if isinstance(command, (list, tuple)) else str(command)
+        lowered = command_text.lower()
+        if any(tool in lowered for tool in _RERUN_SELF_MANAGING):
+            return False
+        if not _RERUN_ENGINES_RE.search(command_text):
+            return False
+
+        output = "\n".join(getattr(worker, "_output_tail", ()))
+        if not _needs_rerun(output):
+            # Controlla anche la coda del .log (l'output tail è limitato).
+            output_dir = meta.get("output_dir")
+            log_path = (Path(output_dir) if output_dir else Path(file_path).parent) / (Path(file_path).stem + ".log")
+            try:
+                with log_path.open("rb") as fh:
+                    fh.seek(0, os.SEEK_END)
+                    fh.seek(max(0, fh.tell() - 65_536))
+                    output = fh.read().decode("utf-8", errors="replace")
+            except OSError:
+                return False
+            if not _needs_rerun(output):
+                return False
+
+        self.build_output.emit(
+            run_id,
+            tr("build.auto_rerun", attempt=attempt + 1, max=_MAX_AUTO_RERUNS,
+               default="Cross-references changed: rerunning LaTeX "
+                       "({attempt}/{max})\u2026"),
+        )
+        self._do_run(
+            run_id, meta.get("command", ""), meta.get("cwd", str(Path(file_path).parent)),
+            meta.get("env", {}), meta.get("profile", {}), Path(file_path),
+            meta.get("editor"), False,
+            pre_hook="", post_hook=meta.get("post_hook", ""),
+            output_dir=meta.get("output_dir"), announce=False,
+            latex_retry_attempt=int(meta.get("attempt", 0) or 0),
+            rerun_attempt=attempt + 1,
+        )
+        return True
+
     def _on_worker_done(self, run_id: str, worker: BuildWorker | InteractiveBuildWorker,
                         ok: bool, secs: float) -> None:
 
@@ -1876,6 +2005,9 @@ class BuildManager(QObject):
             return
 
         if not ok and self._maybe_retry_after_stale_aux(run_id, worker):
+            return
+
+        if ok and self._maybe_rerun_latex(run_id, worker):
             return
 
         if ok and not self._finalize_ramdisk_output(run_id):

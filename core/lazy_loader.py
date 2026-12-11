@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import codecs
 import os
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -575,21 +576,34 @@ class _SaveWorker(QObject):
         except (LookupError, UnicodeEncodeError):
             return self._new_text.encode("utf-8")
 
+    def _external_change_msg(self) -> str:
+        return tr(
+            "lazy_loader.save_external_change",
+            default="Il file è stato modificato da un altro programma dopo "
+                    "l'apertura: salvataggio annullato per evitare di "
+                    "corromperlo."
+        )
+
     @profile_operation("file.save_large")
     def run(self) -> None:
         doc = self._doc
-        tmp_path = self.dest_path.with_name(self.dest_path.name + ".notepadpq_tmp")
+        # Temp creato con mkstemp (O_EXCL) nella stessa directory del
+        # destinatario: un nome fisso aperto con "wb" seguirebbe un symlink
+        # piantato in precedenza e sovrascriverebbe il suo target.
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(self.dest_path.parent),
+            prefix=self.dest_path.name + ".",
+            suffix=".notepadpq_tmp",
+        )
+        tmp_path = Path(tmp_name)
         try:
             # Il file non deve essere stato modificato dall'esterno da quando
             # è stato aperto: altrimenti gli offset di pagina non sono più
             # affidabili e continuare scriverebbe dati nel punto sbagliato.
             if doc._get_file_signature(doc.path) != doc._file_signature:
-                self.error.emit(tr(
-                    "lazy_loader.save_external_change",
-                    default="Il file è stato modificato da un altro programma dopo "
-                            "l'apertura: salvataggio annullato per evitare di "
-                            "corromperlo."
-                ))
+                os.close(fd)
+                tmp_path.unlink(missing_ok=True)
+                self.error.emit(self._external_change_msg())
                 return
 
             start, end = doc.current_start, doc.current_end
@@ -597,7 +611,7 @@ class _SaveWorker(QObject):
             total = max(1, doc.file_size)
             copied = 0
 
-            with open(doc.path, "rb") as src, open(tmp_path, "wb") as dst:
+            with open(doc.path, "rb") as src, os.fdopen(fd, "wb") as dst:
                 # 1) [0, start) invariato
                 remaining = start
                 while remaining > 0:
@@ -624,14 +638,41 @@ class _SaveWorker(QObject):
                     copied += len(block)
                     self.progress.emit(min(99, int(copied / total * 100)))
 
+                # Durabilità: i dati devono essere su disco prima del
+                # replace atomico, altrimenti un crash può lasciare il
+                # file destinazione troncato/vuoto.
+                dst.flush()
+                os.fsync(dst.fileno())
+
+            # TOCTOU: la copia di un file enorme può durare a lungo; una
+            # modifica esterna nel frattempo invaliderebbe gli offset.
+            # Ricontrolla la signature subito prima del replace.
+            if doc._get_file_signature(doc.path) != doc._file_signature:
+                tmp_path.unlink(missing_ok=True)
+                self.error.emit(self._external_change_msg())
+                return
+
             os.replace(tmp_path, self.dest_path)
+            # fsync della directory: rende durevole il rename stesso
+            # (best effort: su alcuni FS/piattaforme non è supportato).
+            try:
+                dir_fd = os.open(str(self.dest_path.parent), os.O_RDONLY)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
+            except OSError:
+                pass
             self.progress.emit(100)
             self.finished.emit(start, start + len(new_bytes))
 
         except Exception as e:
             try:
-                if tmp_path.exists():
-                    tmp_path.unlink()
+                os.close(fd)  # no-op se fdopen lo ha già chiuso
+            except OSError:
+                pass
+            try:
+                tmp_path.unlink(missing_ok=True)
             except Exception:
                 pass
             self.error.emit(str(e))

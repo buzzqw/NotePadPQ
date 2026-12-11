@@ -59,10 +59,34 @@ class I18n(QObject):
         self._language: str = "en"          # lingua corrente (default: inglese)
         self._data: dict = {}               # traduzioni lingua corrente
         self._fallback: dict = {}           # traduzioni inglese (fallback)
+        # Cache appiattite "chiave.puntata" -> testo: translate() è chiamato
+        # migliaia di volte (refresh UI, retranslate), un lookup diretto è
+        # molto più veloce che spezzare la chiave e camminare il dict annidato.
+        self._flat_data: dict[str, str] = {}
+        self._flat_fallback: dict[str, str] = {}
         self._available: dict[str, str] = {}  # codice → nome nativo
 
         self._scan_available()
         self._load("en")                    # inglese come base e default
+
+    @staticmethod
+    def _flatten(data: dict, prefix: str = "") -> dict[str, str]:
+        """Appiattisce il dict annidato in {"menu.file": "File", ...}.
+
+        Solo le foglie stringa (e i valori scalari convertiti) entrano in
+        cache: una chiave che punta a un sotto-dict non è una traduzione.
+        Le stringhe vuote/solo-spazi sono omesse: equivalgono a "mancante"
+        e devono lasciare scattare il fallback alla lingua successiva."""
+        flat: dict[str, str] = {}
+        for key, value in data.items():
+            dotted = f"{prefix}.{key}" if prefix else str(key)
+            if isinstance(value, dict):
+                flat.update(I18n._flatten(value, dotted))
+            elif value is not None:
+                text = value if isinstance(value, str) else str(value)
+                if text.strip():
+                    flat[dotted] = text
+        return flat
 
     # ── Singleton ────────────────────────────────────────────────────────────
 
@@ -118,8 +142,10 @@ class I18n(QObject):
         data = self._load_file(code)
         if code == "en":
             self._fallback = data
+            self._flat_fallback = self._flatten(data)
         else:
             self._data = data
+            self._flat_data = self._flatten(data)
             self._language = code
 
     def set_language(self, code: str) -> bool:
@@ -138,8 +164,10 @@ class I18n(QObject):
         if code == "en":
             # Inglese: usa il fallback come _data, svuota _data separato
             self._data = self._fallback
+            self._flat_data = self._flat_fallback
         else:
             self._data = self._load_file(code)
+            self._flat_data = self._flatten(self._data)
 
         self._language = code
         self.language_changed.emit(code)
@@ -162,16 +190,19 @@ class I18n(QObject):
           -> "File non trovato: /etc/foo"
         """
         default = kwargs.pop("default", None) if "default" in kwargs else None
-        text = self._resolve(key, self._data)
+        # Lookup O(1) sulle cache appiattite; le stringhe vuote sono già
+        # escluse in _flatten, quindi una traduzione vuota non blocca il
+        # fallback all'inglese (bug: tooltip vuoto mostrato in UI).
+        text = self._flat_data.get(key)
         if text is None:
-            text = self._resolve(key, self._fallback)
+            text = self._flat_fallback.get(key)
         if text is None:
             text = default if default is not None else key
 
         if kwargs:
             try:
                 text = text.format_map(kwargs)
-            except (KeyError, ValueError):
+            except (KeyError, ValueError, IndexError, AttributeError):
                 pass  # restituisce il testo non formattato se i parametri mancano
 
         return text
@@ -180,7 +211,8 @@ class I18n(QObject):
         """
         Naviga un dizionario annidato seguendo una chiave puntata.
         "menu.file" → data["menu"]["file"]
-        Restituisce None se la chiave non esiste.
+        Restituisce None se la chiave non esiste o è una stringa vuota.
+        Mantenuta per compatibilità; translate() usa le cache appiattite.
         """
         parts = key.split(".")
         node = data
@@ -190,7 +222,10 @@ class I18n(QObject):
             node = node.get(part)
             if node is None:
                 return None
-        return str(node) if not isinstance(node, dict) else None
+        if isinstance(node, dict):
+            return None
+        text = node if isinstance(node, str) else str(node)
+        return text if text.strip() else None
 
 
 # ─── Funzione globale shortcut ────────────────────────────────────────────────

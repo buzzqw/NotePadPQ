@@ -316,7 +316,9 @@ class PdfMagnifier:
         self._viewer = viewer
         self._overlay: _MagnifierOverlay | None = None
         self._active = False
-        self._debounce = QTimer()
+        # Parentato al viewer: se il viewer viene distrutto il timer muore
+        # con lui, invece di sparare _update_position su un oggetto morto.
+        self._debounce = QTimer(viewer)
         self._debounce.setSingleShot(True)
         self._debounce.setInterval(50)
         self._debounce.timeout.connect(self._update_position)

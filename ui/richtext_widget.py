@@ -1028,6 +1028,9 @@ class RichTextWidget(QWidget):
             loop.quit()
 
         self._view.page().runJavaScript("window.getContent()", cb)
+        # Watchdog: se il callback JS non arriva mai (page crash/hang) il
+        # loop annidato non deve girare per sempre con l'input utente vivo.
+        QTimer.singleShot(10000, loop.quit)
         loop.exec()
         return result[0] or ""
 
@@ -1154,6 +1157,7 @@ class RichTextWidget(QWidget):
 
         _view.loadFinished.connect(_on_load)
         _view.setHtml(clean_html, QUrl("about:blank"))
+        QTimer.singleShot(30000, loop.quit)
         loop.exec()
         _view.deleteLater()
         return _ok[0]

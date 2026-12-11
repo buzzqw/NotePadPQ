@@ -55,7 +55,7 @@ _MARKER_WARNING_SYM = QsciScintilla.MarkerSymbol.RightTriangle
 _LIVE_CHECK_MAX_BYTES = 1 * 1024 * 1024
 # Fast live tabular column validation runs synchronously on small/medium buffers
 # so mismatched columns or excess column specifiers highlight while typing.
-_LIVE_TABULAR_MAX_BYTES = 256 * 1024
+_LIVE_TABULAR_MAX_BYTES = 64 * 1024
 _LIVE_TABULAR_DEBOUNCE_MS = 120
 _LIVE_TABULAR_WINDOW_LINES = 250
 
@@ -502,7 +502,7 @@ class LaTeXChecker(QObject):
     def _run_live_tabular_check(self) -> None:
         """Aggiorna rapidamente gli indicatori colonne tabella mentre si scrive.
 
-        Su file piccoli/medi scansiona l'intero buffer; su file grandi (>256 KB)
+        Su file piccoli/medi scansiona l'intero buffer; su file grandi (>64 KB)
         scansiona solo una finestra locale intorno al cursore così la risposta
         resta istantanea anche su sorgenti multi-MB.
         """

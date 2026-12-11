@@ -274,7 +274,7 @@ def test_native_scanner_keeps_pygments_colours(alias):
         style = _token_to_style(ttype)
         reference.extend([normal.get(style, style)] * len(value.encode()))
     native = pygments_lexer._code_native.style(alias, data, len(data))
-    pairs = [(r, n) for b, r, n in zip(data, reference, native) if b not in b" \t\n"]
+    pairs = [(r, n) for b, r, n in zip(data, reference, native, strict=True) if b not in b" \t\n"]
     agreement = sum(r == n for r, n in pairs) / len(pairs)
     assert agreement >= 0.9, f"{alias}: {agreement:.1%}"
 

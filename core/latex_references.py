@@ -7,6 +7,7 @@ makes it suitable for a QThread, a command-line caller, or a future service.
 
 from __future__ import annotations
 
+import bisect
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -147,6 +148,20 @@ def _line_column(text: str, position: int) -> tuple[int, int]:
     return text.count("\n", 0, position) + 1, position - line_start
 
 
+def _line_starts(text: str) -> list[int]:
+    """Indici di inizio riga, calcolati una volta per documento.
+
+    ``_line_column`` riscansiona il prefisso a ogni chiamata (count/rfind):
+    con molte occorrenze l'analisi diventa O(n·occorrenze). Con gli start
+    precalcolati ogni lookup è un bisect O(log n)."""
+    return [0] + [i + 1 for i, ch in enumerate(text) if ch == "\n"]
+
+
+def _line_column_from_starts(starts: list[int], position: int) -> tuple[int, int]:
+    line = bisect.bisect_right(starts, position) - 1
+    return line + 1, position - starts[line]
+
+
 _masked_comments = mask_latex_comments
 
 
@@ -256,10 +271,11 @@ def _parse_include_entries(path: Path, text: str) -> tuple[list[LatexInclude], l
     includes: list[LatexInclude] = []
     assets: list[LatexInclude] = []
     code = _masked_comments(text)
+    starts = _line_starts(text)
 
     for command, groups in _iter_command_groups(code, _SOURCE_COMMANDS | _BIB_COMMANDS):
         argument, argument_start = groups[-1]
-        line, column = _line_column(text, argument_start)
+        line, column = _line_column_from_starts(starts, argument_start)
         location = LatexLocation(path, line, column, column + len(argument))
         if command in _SOURCE_COMMANDS:
             requested = argument.strip()
@@ -288,7 +304,7 @@ def _parse_include_entries(path: Path, text: str) -> tuple[list[LatexInclude], l
 
     for command, groups in _iter_command_groups(code, _ASSET_COMMANDS):
         argument, argument_start = groups[-1]
-        line, column = _line_column(text, argument_start)
+        line, column = _line_column_from_starts(starts, argument_start)
         location = LatexLocation(path, line, column, column + len(argument))
         requested = argument.strip()
         extensions = (".svg",) if command == "includesvg" else _IMAGE_EXTENSIONS

@@ -45,7 +45,6 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import QApplication, QListWidget, QMenu, QWidget
 
 from core.diagnostics import operation, profile_operation
-from editor.text_access import text_before_cursor
 from core.latex_citations import (
     extract_latex_citation_occurrences as _extract_latex_citation_occurrences,
 )
@@ -56,6 +55,7 @@ from core.latex_parser import (
 from core.platform import get_data_dir, get_preferred_monospace_font
 from core.qt_thread import SafeQThread
 from core.text_search import literal_search_pattern
+from editor.text_access import text_before_cursor
 from i18n.i18n import tr
 
 _latex_escaped = is_latex_escaped
@@ -303,7 +303,57 @@ class _LatexSemanticWorker(SafeQThread):
             self.done.emit(self._gen, info)
 
 
+def _resolve_hover_image_path(reference, file_path, current_text=""):
+    r"""Versione libera di ``_resolve_hover_image`` (usabile da un worker).
+
+    Cerca accanto a ``file_path``, nella radice del progetto e nelle
+    directory ``\graphicspath``; senza estensione prova i formati noti.
+    ``current_text`` è lo snapshot del buffer, usato solo quando il file
+    corrente è anche la radice (per le \graphicspath non salvate)."""
+    if not file_path:
+        return None
+    file_path = Path(file_path)
+    base_dirs = [file_path.parent]
+    if file_path.suffix.lower() in {".tex", ".ltx", ".latex"}:
+        try:
+            from core.latex_project import LatexProjectContext, read_cached_text
+            from core.latex_references import graphicspath_dirs
+            root = LatexProjectContext(file_path).root
+            if root.parent not in base_dirs:
+                base_dirs.append(root.parent)
+            content = current_text if root == file_path else read_cached_text(root)
+            for item in graphicspath_dirs(content or ""):
+                directory = (root.parent / item).expanduser()
+                try:
+                    directory = directory.resolve()
+                except OSError:
+                    continue
+                if directory.is_dir() and directory not in base_dirs:
+                    base_dirs.append(directory)
+        except Exception:
+            pass
+    reference = str(reference or "").strip()
+    if not reference:
+        return None
+    for base in base_dirs:
+        candidate = (base / reference).expanduser()
+        options = [candidate]
+        if candidate.suffix.lower() not in _HOVER_IMAGE_EXTENSIONS:
+            options.extend(Path(f"{candidate}{ext}") for ext in _HOVER_IMAGE_EXTENSIONS)
+        for option in options:
+            try:
+                if option.is_file():
+                    return option
+            except OSError:
+                continue
+    return None
+
+
 # ─── Rendering asincrono dell'hover (immagini/PDF/formule) ────────────────────
+
+class _HoverImageReady(Exception):
+    """Flusso interno al worker: immagine già pronta (cache) o annullato."""
+
 
 class _HoverRenderWorker(SafeQThread):
     """Prepara QImage per il tooltip senza bloccare il thread GUI."""
@@ -325,6 +375,33 @@ class _HoverRenderWorker(SafeQThread):
         try:
             from PyQt6.QtCore import Qt
             from PyQt6.QtGui import QImage, QImageReader
+
+            if self._kind == "image_resolve":
+                # Risoluzione path (graphicspath/progetto) fuori dal GUI thread.
+                ref, fp, snapshot = self._payload
+                resolved = _resolve_hover_image_path(ref, fp, snapshot or "")
+                if resolved is None:
+                    if not self._cancelled:
+                        self.done.emit(self._gen, None)
+                    return
+                self._kind = "pdf" if resolved.suffix.lower() == ".pdf" else "image"
+                self._payload = str(resolved)
+            elif self._kind == "math_resolve":
+                # Macro di progetto + normalizzazione fuori dal GUI thread,
+                # poi stesso rendering del kind "math" (con cache nel worker).
+                raw, fp, snapshot, color = self._payload
+                from core.latex_math import (
+                    collect_project_math_macros,
+                    normalize_math_for_mathtext,
+                )
+                macros = collect_project_math_macros(fp, snapshot or "")
+                formula = normalize_math_for_mathtext(raw, macros) or None
+                if not formula:
+                    if not self._cancelled:
+                        self.done.emit(self._gen, None)
+                    return
+                self._kind = "math"
+                self._payload = (formula, color)
 
             if self._kind == "image":
                 reader = QImageReader(str(self._payload))
@@ -357,9 +434,15 @@ class _HoverRenderWorker(SafeQThread):
                     )
             elif self._kind == "math":
                 formula, color = self._payload
+                _cached = _MATH_HOVER_CACHE.get((formula, color))
+                if _cached is not None and not _cached.isNull():
+                    image = _cached
+                    raise _HoverImageReady
                 import io
 
                 with _MATH_RENDER_LOCK:
+                    if self._cancelled:
+                        raise _HoverImageReady
                     from matplotlib.backends.backend_agg import FigureCanvasAgg
                     from matplotlib.figure import Figure
 
@@ -377,6 +460,12 @@ class _HoverRenderWorker(SafeQThread):
                     )
                     data = buffer.getvalue()
                 image = QImage.fromData(data, "PNG")
+                if image is not None and not image.isNull():
+                    if len(_MATH_HOVER_CACHE) >= _MATH_HOVER_CACHE_MAX:
+                        _MATH_HOVER_CACHE.pop(next(iter(_MATH_HOVER_CACHE)))
+                    _MATH_HOVER_CACHE[(formula, color)] = image
+        except _HoverImageReady:
+            pass
         except Exception:
             image = None
         if not self._cancelled:
@@ -3827,60 +3916,8 @@ class EditorWidget(QsciScintilla):
         self._create_tooltip_popup(QPixmap.fromImage(image), x, y)
 
     def _resolve_hover_image(self, reference: str):
-        r"""Risolve un riferimento immagine per l'hover.
-
-        Cerca prima accanto al file corrente, poi nella radice del progetto e
-        nelle directory di ``\graphicspath``; se il riferimento non ha
-        estensione prova i formati che QImageReader sa aprire.  Restituisce
-        ``Path`` oppure ``None``.
-        """
-        if not self.file_path:
-            return None
-        base_dirs = [self.file_path.parent]
-        if self.file_path.suffix.lower() in {".tex", ".ltx", ".latex"}:
-            try:
-                from core.latex_project import (
-                    LatexProjectContext,
-                    read_cached_text,
-                )
-                from core.latex_references import graphicspath_dirs
-                context = LatexProjectContext(self.file_path)
-                root = context.root
-                if root.parent not in base_dirs:
-                    base_dirs.append(root.parent)
-                content = (
-                    self.text() if root == self.file_path
-                    else read_cached_text(root)
-                )
-                for item in graphicspath_dirs(content):
-                    directory = (root.parent / item).expanduser()
-                    try:
-                        directory = directory.resolve()
-                    except OSError:
-                        continue
-                    if directory.is_dir() and directory not in base_dirs:
-                        base_dirs.append(directory)
-            except Exception:
-                pass
-
-        reference = str(reference or "").strip()
-        if not reference:
-            return None
-        for base in base_dirs:
-            candidate = (base / reference).expanduser()
-            options = [candidate]
-            if candidate.suffix.lower() not in _HOVER_IMAGE_EXTENSIONS:
-                options.extend(
-                    Path(f"{candidate}{ext}")
-                    for ext in _HOVER_IMAGE_EXTENSIONS
-                )
-            for option in options:
-                try:
-                    if option.is_file():
-                        return option
-                except OSError:
-                    continue
-        return None
+        """Risolve un riferimento immagine per l'hover (vedi _resolve_hover_image_path)."""
+        return _resolve_hover_image_path(reference, self.file_path, self.text())
 
     def _on_dwell_start(self, position: int, x: int, y: int) -> None:
         """Il mouse è fermo su una posizione, mostra l'immagine o l'equazione renderizzata."""
@@ -3918,11 +3955,13 @@ class EditorWidget(QsciScintilla):
                 break
 
         if img_path_str and self.file_path:
-            img_path = self._resolve_hover_image(img_path_str)
-            if img_path is not None:
-                kind = "pdf" if img_path.suffix.lower() == ".pdf" else "image"
-                self._start_hover_render(kind, str(img_path), x, y)
-                return
+            # Risoluzione nel worker: niente resolve()/is_file()/scan del
+            # progetto sul GUI thread a ogni dwell.
+            snapshot = self.text() if self.length() < 1_000_000 else ""
+            self._start_hover_render(
+                "image_resolve",
+                (img_path_str, str(self.file_path), snapshot), x, y)
+            return
 
         # ---------------------------------------------------------
         # PARTE 2: RICERCA FORMULE MATEMATICHE (LaTeX Math)
@@ -3936,11 +3975,7 @@ class EditorWidget(QsciScintilla):
         # possono attraversare più righe (\[...\], equation, align...). In caso
         # di errore resta il vecchio estrattore a riga singola.
         try:
-            from core.latex_math import (
-                collect_project_math_macros,
-                extract_math_block,
-                normalize_math_for_mathtext,
-            )
+            from core.latex_math import extract_math_block
             first_line = max(0, line_idx - 30)
             last_line = min(self.lines(), line_idx + 31)
             window = [
@@ -3951,12 +3986,17 @@ class EditorWidget(QsciScintilla):
                 window, line_idx - first_line, relative_pos)
             formula_text = None
             if block is not None:
-                macros = (
-                    collect_project_math_macros(self.file_path, self.text())
-                    if self.file_path else {}
-                )
-                formula_text = normalize_math_for_mathtext(
-                    block.formula, macros) or None
+                # Macro di progetto raccolte nel worker (math_resolve):
+                # qui solo l'estrazione del blocco dalla finestra locale.
+                color = self.palette().color(self.foregroundRole()).name()
+                snapshot = self.text() if self.length() < 1_000_000 else ""
+                self._start_hover_render(
+                    "math_resolve",
+                    (block.formula,
+                     str(self.file_path) if self.file_path else None,
+                     snapshot, color),
+                    x, y)
+                return
         except Exception:
             formula_text = _extract_math_formula(text, relative_pos)
 

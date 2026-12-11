@@ -385,6 +385,34 @@ def get_comment_chars(language: str) -> tuple[str, str]:
 
 # ─── Helpers interni ──────────────────────────────────────────────────────────
 
+def _retire_lexer(editor: EditorWidget) -> None:
+    """Distrugge il lexer corrente invece di lasciarlo figlio dell'editor.
+
+    ``setLexer`` non elimina il lexer precedente: restava vivo come figlio
+    dell'editor, connesso a textChanged/SCN_MODIFIED (LaTeXLexer), con la
+    sua copia integrale del documento in cache. A ogni cambio lingua si
+    accumulavano lexer morti che lavoravano su ogni tasto."""
+    try:
+        old = editor.lexer()
+    except Exception:
+        return
+    if old is None:
+        return
+    for signal_name, slot_name in (("textChanged", "_on_text_changed"),
+                                   ("SCN_MODIFIED", "_on_scn_modified")):
+        slot = getattr(old, slot_name, None)
+        if slot is not None:
+            try:
+                getattr(editor, signal_name).disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+    try:
+        old.setParent(None)
+    except Exception:
+        pass
+    old.deleteLater()
+
+
 def _deactivate_language_support(editor: EditorWidget) -> None:
     """Rimuove supporti, checker e handler del linguaggio precedente."""
     from editor.latex_support import LaTeXSupport
@@ -411,6 +439,7 @@ def _deactivate_language_support(editor: EditorWidget) -> None:
 def _clear_lexer(editor: EditorWidget, language: str = "Text") -> None:
     """Imposta testo normale e chiude ogni stato del linguaggio precedente."""
     _deactivate_language_support(editor)
+    _retire_lexer(editor)
     editor.setLexer(None)
     editor._current_language = language
     editor.SendScintilla(editor.SCI_SETIDLESTYLING, 0)
@@ -477,6 +506,7 @@ def _apply_lexer(editor: EditorWidget,
     # Configurazione specifica per linguaggio
     _configure_lexer(lexer, lang_name)
 
+    _retire_lexer(editor)
     editor.setLexer(lexer)
     # Memorizza il nome linguaggio sull'editor per _update_file_type_menu
     editor._current_language = lang_name
@@ -578,6 +608,7 @@ def _set_pygments_lexer(editor: EditorWidget, alias: str, display_name: str) -> 
     except Exception:
         return False
 
+    _retire_lexer(editor)
     editor.setLexer(lexer)
     editor._current_language = display_name
     editor.SendScintilla(editor.SCI_COLOURISE, 0, -1)
@@ -604,6 +635,26 @@ def _set_pygments_lexer(editor: EditorWidget, alias: str, display_name: str) -> 
             ac.set_language(display_name.lower())
     except Exception:
         pass
+
+    # Come in _apply_lexer: senza questo, dopo una lingua Pygments la cache
+    # parole del documento non si aggiornava più a ogni modifica.
+    try:
+        ac = getattr(editor, "_autocomplete", None)
+        if ac:
+            try:
+                editor.textChanged.disconnect(ac.on_document_changed)
+            except Exception:
+                pass
+            editor.textChanged.connect(ac.on_document_changed)
+    except Exception:
+        pass
+
+    if display_name == "Markdown":
+        try:
+            from editor.markdown_support import MarkdownSupport
+            MarkdownSupport.activate(editor)
+        except Exception:
+            pass
 
     try:
         editor.language_changed.emit(display_name)

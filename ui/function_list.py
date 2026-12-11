@@ -969,6 +969,7 @@ class _FunctionListPanel(QWidget):
         if truncated:
             info += " " + tr(
                 "function_list.truncated",
+                count=_MAX_FUNCTION_ITEMS,
                 default=f"(primi {_MAX_FUNCTION_ITEMS})",
             )
         self._info.setText(info)

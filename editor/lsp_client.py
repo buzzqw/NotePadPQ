@@ -170,7 +170,7 @@ class LSPWorker(SafeQThread):
         self._proc: subprocess.Popen | None = None
         self._proto     = LSPProtocol()
         self._running   = False
-        self._send_lock = threading.Lock()
+        self._send_lock = threading.RLock()
         self._startup_lock = threading.Lock()
         self._stop_requested = threading.Event()
         self._shutdown_id: int | None = None
@@ -276,12 +276,17 @@ class LSPWorker(SafeQThread):
             self._send(msg)
 
     def _send(self, msg: dict) -> None:
-        if self._proc and self._proc.stdin:
-            try:
-                self._proc.stdin.write(self._proto.encode(msg))
-                self._proc.stdin.flush()
-            except Exception:
-                pass
+        # Lock qui, unica porta di scrittura: anche il thread reader (che
+        # invia "exit" dopo la risposta a shutdown) deve passare di qui,
+        # altrimenti due write concorrenti sullo stesso BufferedWriter
+        # possono interleave i chunk e corrompere il framing JSON-RPC.
+        with self._send_lock:
+            if self._proc and self._proc.stdin:
+                try:
+                    self._proc.stdin.write(self._proto.encode(msg))
+                    self._proc.stdin.flush()
+                except Exception:
+                    pass
 
     def stop(self) -> None:
         self._stop_requested.set()
@@ -408,6 +413,21 @@ class LSPClient(QObject):
             self.completions_ready.emit([])
             self.completion_response.emit(req_id, uri, [])
         self._pending.clear()
+
+    _MAX_PENDING = 256
+
+    def _track_pending(self, req_id, kind: str) -> None:
+        """Registra una richiesta in attesa con tetto massimo.
+
+        Un server che droppa le risposte lascerebbe altrimenti crescere
+        _pending (e _completion_uris) a ogni hover/completion, per sempre.
+        Le voci più vecchie vengono scartate (le loro risposte, se mai
+        arrivassero, sono già stantie per i consumatori)."""
+        self._pending[req_id] = kind
+        while len(self._pending) > self._MAX_PENDING:
+            oldest = next(iter(self._pending))
+            del self._pending[oldest]
+            self._completion_uris.pop(oldest, None)
 
     def _handle_response(self, msg: dict) -> None:
         if self._stopped:
@@ -610,7 +630,7 @@ class LSPClient(QObject):
         if not self._initialized or not self._worker:
             return None
         req_id = self._proto.next_id()
-        self._pending[req_id] = "completion"
+        self._track_pending(req_id, "completion")
         uri = _path_to_uri(path)
         self._completion_uris[req_id] = uri
         self._worker.send(self._proto.request("textDocument/completion", {
@@ -623,7 +643,7 @@ class LSPClient(QObject):
         if not self._initialized or not self._worker:
             return
         req_id = self._proto.next_id()
-        self._pending[req_id] = "hover"
+        self._track_pending(req_id, "hover")
         self._worker.send(self._proto.request("textDocument/hover", {
             "textDocument": {"uri": _path_to_uri(path)},
             "position":     self._lsp_position(path, line, col),
@@ -633,7 +653,7 @@ class LSPClient(QObject):
         if not self._initialized or not self._worker:
             return
         req_id = self._proto.next_id()
-        self._pending[req_id] = "definition"
+        self._track_pending(req_id, "definition")
         self._worker.send(self._proto.request("textDocument/definition", {
             "textDocument": {"uri": _path_to_uri(path)},
             "position":     self._lsp_position(path, line, col),
@@ -643,7 +663,7 @@ class LSPClient(QObject):
         if not self._initialized or not self._worker:
             return
         req_id = self._proto.next_id()
-        self._pending[req_id] = "references"
+        self._track_pending(req_id, "references")
         self._worker.send(self._proto.request("textDocument/references", {
             "textDocument": {"uri": _path_to_uri(path)},
             "position":     self._lsp_position(path, line, col),
@@ -654,7 +674,7 @@ class LSPClient(QObject):
         if not self._initialized or not self._worker:
             return
         req_id = self._proto.next_id()
-        self._pending[req_id] = "formatting"
+        self._track_pending(req_id, "formatting")
         self._worker.send(self._proto.request("textDocument/formatting", {
             "textDocument": {"uri": _path_to_uri(path)},
             "options":      {"tabSize": tab_size, "insertSpaces": insert_spaces},
@@ -664,7 +684,7 @@ class LSPClient(QObject):
         if not self._initialized or not self._worker:
             return
         req_id = self._proto.next_id()
-        self._pending[req_id] = "rename"
+        self._track_pending(req_id, "rename")
         self._worker.send(self._proto.request("textDocument/rename", {
             "textDocument": {"uri": _path_to_uri(path)},
             "position":     self._lsp_position(path, line, col),
@@ -675,7 +695,7 @@ class LSPClient(QObject):
         if not self._initialized or not self._worker:
             return
         req_id = self._proto.next_id()
-        self._pending[req_id] = "signature"
+        self._track_pending(req_id, "signature")
         self._worker.send(self._proto.request("textDocument/signatureHelp", {
             "textDocument": {"uri": _path_to_uri(path)},
             "position":     self._lsp_position(path, line, col),

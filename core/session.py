@@ -192,41 +192,64 @@ class Session:
                         entry["tile"] = tile_id
                 data["tabs"].append(entry)
             elif not editor.file_path:
-                # Buffer non salvato: salva il contenuto in un file temporaneo
-                content = editor.text()
-                if not content:
-                    continue
+                # Buffer non salvato: salva il contenuto in un file temporaneo.
+                # Primo controllo ECONOMICO su (revision, length): se il buffer
+                # non è cambiato dall'ultimo snapshot (timer crash-recovery
+                # ogni 60s, salvataggio sessione) si riusa il file esistente
+                # SENZA copiare l'intero testo né hasharlo sul thread chiamante.
+                existing_name = getattr(editor, "_session_buffer_name", None)
                 try:
-                    buffers_dir.mkdir(parents=True, exist_ok=True)
-                    content_hash = hash(content)
-                    existing_name = getattr(editor, "_session_buffer_name", None)
-                    reused = (
-                        existing_name
-                        and getattr(editor, "_session_buffer_hash", None) == content_hash
-                        and (buffers_dir / existing_name).is_file()
-                    )
-                    if reused:
-                        buf_path = buffers_dir / existing_name
-                    else:
-                        buf_path = buffers_dir / f"buffer_{uuid4().hex}.txt"
-                        atomic_write_text(buf_path, content)
-                        editor._session_buffer_name = buf_path.name
-                        editor._session_buffer_hash = content_hash
-                    line, col = editor.get_cursor_position_1based()
-                    entry = {
-                        "buffer_file": buf_path.name,
-                        "line":        line,
-                        "col":         col,
-                        "encoding":    editor.encoding,
-                    }
-                    if hasattr(tab_manager, "tile_id_for_editor"):
-                        tile_id = tab_manager.tile_id_for_editor(editor)
-                        if tile_id:
-                            entry["tile"] = tile_id
-                    data["unsaved_buffers"].append(entry)
-                    saved_buffer_names.add(buf_path.name)
-                except Exception as e:
-                    print(f"[session] Buffer non salvato non persistito: {e}")
+                    cur_revision = editor.document_revision()
+                    cur_length = editor.length()
+                except Exception:
+                    cur_revision = cur_length = None
+                cheap_reuse = (
+                    existing_name
+                    and cur_revision is not None
+                    and getattr(editor, "_session_buffer_revision", None) == cur_revision
+                    and getattr(editor, "_session_buffer_length", None) == cur_length
+                    and cur_length
+                    and (buffers_dir / existing_name).is_file()
+                )
+                if cheap_reuse:
+                    buf_path = buffers_dir / existing_name
+                else:
+                    content = editor.text()
+                    if not content:
+                        continue
+                    try:
+                        buffers_dir.mkdir(parents=True, exist_ok=True)
+                        content_hash = hash(content)
+                        reused = (
+                            existing_name
+                            and getattr(editor, "_session_buffer_hash", None) == content_hash
+                            and (buffers_dir / existing_name).is_file()
+                        )
+                        if reused:
+                            buf_path = buffers_dir / existing_name
+                        else:
+                            buf_path = buffers_dir / f"buffer_{uuid4().hex}.txt"
+                            atomic_write_text(buf_path, content)
+                            editor._session_buffer_name = buf_path.name
+                            editor._session_buffer_hash = content_hash
+                        editor._session_buffer_revision = cur_revision
+                        editor._session_buffer_length = cur_length
+                    except Exception as e:
+                        print(f"[session] Buffer non salvato non persistito: {e}")
+                        continue
+                line, col = editor.get_cursor_position_1based()
+                entry = {
+                    "buffer_file": buf_path.name,
+                    "line":        line,
+                    "col":         col,
+                    "encoding":    editor.encoding,
+                }
+                if hasattr(tab_manager, "tile_id_for_editor"):
+                    tile_id = tab_manager.tile_id_for_editor(editor)
+                    if tile_id:
+                        entry["tile"] = tile_id
+                data["unsaved_buffers"].append(entry)
+                saved_buffer_names.add(buf_path.name)
         if hasattr(tab_manager, "all_custom_tabs"):
             for widget, path in tab_manager.all_custom_tabs():
                 if path and path.exists():
@@ -359,7 +382,14 @@ class Session:
                 if not buf_file:
                     continue
                 buf_path = buffers_dir / buf_file
-                if buf_path.parent != buffers_dir or not buf_path.exists():
+                # Resolve: un symlink dentro unsaved_buffers che punta fuori
+                # passava il controllo lessicale su parent.
+                try:
+                    if not buf_path.resolve().is_relative_to(buffers_dir.resolve()):
+                        continue
+                except OSError:
+                    continue
+                if not buf_path.exists():
                     continue
                 try:
                     content = buf_path.read_text(encoding="utf-8")

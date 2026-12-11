@@ -38,15 +38,25 @@ _RE_KEYWORD = re.compile(
 )
 
 
+def _worker_is_running(worker) -> bool:
+    """isRunning() sicuro: un worker già cancellato con deleteLater non è
+    più in esecuzione (chiamarlo solleva RuntimeError)."""
+    try:
+        return worker.isRunning()
+    except RuntimeError:
+        return False
+
+
 class _MinimapWorker(SafeQThread):
     """Disegna la minimap su QImage in un thread separato per non bloccare la UI.
     QPainter su QImage è thread-safe; QPixmap.fromImage() viene fatto sul main thread."""
 
-    done = pyqtSignal(object)   # emette QImage quando il rendering è completo
+    done = pyqtSignal(object, int)   # QImage + generation del worker
 
     def __init__(self, lines: list, height: int,
-                 bg: str, fg: str, kw: str, st: str, cm: str):
+                 bg: str, fg: str, kw: str, st: str, cm: str, generation: int = 0):
         super().__init__(None)
+        self._generation = generation
         self._lines     = lines
         self._height    = height
         self._bg        = bg
@@ -89,7 +99,7 @@ class _MinimapWorker(SafeQThread):
                 painter.fillRect(x, y, w, max(LINE_HEIGHT - 1, 1), col)
         painter.end()
         if not self._cancelled:
-            self.done.emit(img)
+            self.done.emit(img, self._generation)
 
 
 class MinimapWidget(QWidget):
@@ -107,6 +117,7 @@ class MinimapWidget(QWidget):
 
         self._worker: _MinimapWorker | None = None
         self._old_workers: list = []
+        self._gen = 0
 
         self._popup: QLabel | None = None
         self._popup_y: float = 0.0
@@ -149,6 +160,13 @@ class MinimapWidget(QWidget):
                 pass
         self._editor = editor
         if editor is None:
+            # Nessun editor: ferma tutto, altrimenti timer/paint continuano
+            # a dereferenziare l'editor precedente (anche distrutto).
+            self._timer.stop()
+            self._popup_timer.stop()
+            if self._worker is not None:
+                self._worker.cancel()
+                self._worker = None
             self._pixmap = None
             self.update()
         else:
@@ -176,10 +194,17 @@ class MinimapWidget(QWidget):
         # Elimina worker precedenti non più in esecuzione (previene memory leak
         # anche se un worker crasha senza emettere finished)
         self._old_workers[:] = [
-            w for w in self._old_workers if w.isRunning()
+            w for w in self._old_workers if _worker_is_running(w)
         ]
 
-        total = self._editor.lines()
+        if self._editor is None:
+            return
+        try:
+            total = self._editor.lines()
+        except RuntimeError:
+            # Editor distrutto senza set_editor(None) preventivo.
+            self._editor = None
+            return
         # Per documenti grandi una minimap dei primi 3.000 record e' sia
         # costosa da copiare sia poco rappresentativa. Campioniamo uniformemente
         # l'intero file con un budget fisso di accessi a Scintilla.
@@ -207,16 +232,21 @@ class MinimapWidget(QWidget):
             self._old_workers.append(self._worker)
             self._worker = None
 
-        worker = _MinimapWorker(lines, height, bg, fg, kw, st, cm)
+        self._gen += 1
+        worker = _MinimapWorker(lines, height, bg, fg, kw, st, cm, self._gen)
         worker.done.connect(self._on_image_ready)
+        worker.finished.connect(worker.deleteLater)
         self._worker = worker
         self._old_workers.append(worker)
         worker.start()
 
-    @pyqtSlot(object)
-    def _on_image_ready(self, img: QImage) -> None:
+    @pyqtSlot(object, int)
+    def _on_image_ready(self, img: QImage, gen: int) -> None:
         """Riceve il QImage dal worker e lo converte in QPixmap (main thread)."""
-        self._worker = None
+        if gen != self._gen:
+            return  # risultato stantio: un worker più nuovo è già partito
+        if self.sender() is self._worker:
+            self._worker = None
         self._pixmap = QPixmap.fromImage(img)
         self._dirty  = False
         self.update()
@@ -238,6 +268,8 @@ class MinimapWidget(QWidget):
 
     def _draw_viewport_indicator(self, painter: QPainter) -> None:
         """Disegna il rettangolo che indica la porzione visibile."""
+        if self._editor is None:
+            return
         sb     = self._editor.verticalScrollBar()
         vmin   = sb.minimum()
         vmax   = max(1, sb.maximum())
@@ -279,6 +311,8 @@ class MinimapWidget(QWidget):
 
     def _scroll_to(self, y: float) -> None:
         """Scrolla l'editor alla posizione corrispondente alla y nella minimap."""
+        if self._editor is None:
+            return
         h = max(1, self.height())
         ratio = y / h
         sb = self._editor.verticalScrollBar()
@@ -286,6 +320,8 @@ class MinimapWidget(QWidget):
         sb.setValue(target)
 
     def _line_from_y(self, y: float) -> int:
+        if self._editor is None:
+            return 0
         total = max(1, self._editor.lines())
         ratio = max(0.0, min(1.0, y / max(1, self.height())))
         return int(ratio * total)

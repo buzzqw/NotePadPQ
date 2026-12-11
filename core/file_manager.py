@@ -342,8 +342,13 @@ class FileManager:
             width = 4 if "32" in candidate else 2
             if len(raw) % width:
                 continue
+            # Decodifica solo un prefisso (tagliato a multiplo dell'unità):
+            # serve solo il campione di 4096 caratteri, non l'intero file
+            # multi-MB per ogni candidato.
+            prefix = raw[:4096 * width]
+            prefix = prefix[:len(prefix) - (len(prefix) % width)]
             try:
-                text = raw.decode(candidate)
+                text = prefix.decode(candidate)
             except UnicodeDecodeError:
                 continue
             if not text:

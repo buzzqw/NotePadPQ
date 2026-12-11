@@ -31,6 +31,15 @@ if TYPE_CHECKING:
 _ACTIVE_REPO_WORKERS: set = set()
 
 
+def _worker_is_running(worker) -> bool:
+    """isRunning() sicuro: un worker già cancellato con deleteLater non è
+    più in esecuzione (chiamarlo solleva RuntimeError)."""
+    try:
+        return worker.isRunning()
+    except RuntimeError:
+        return False
+
+
 class _GitRepoCheckWorker(SafeQThread):
     """Verifica se una directory è in un repository git senza bloccare la GUI."""
 
@@ -51,11 +60,12 @@ class _GitRepoCheckWorker(SafeQThread):
 class _GitDiffWorker(SafeQThread):
     """Esegue 'git diff HEAD' in un thread separato per non bloccare la UI."""
 
-    done = pyqtSignal(object, object, object)   # (added, modified, deleted) set[int]
+    done = pyqtSignal(object, object, object, int)   # (added, modified, deleted, gen)
 
-    def __init__(self, file_path):
+    def __init__(self, file_path, generation: int = 0):
         super().__init__(None)
         self._file_path  = file_path
+        self._generation = generation
         self._cancelled  = False
 
     def cancel(self) -> None:
@@ -66,11 +76,11 @@ class _GitDiffWorker(SafeQThread):
         if self._cancelled or diff is None:
             return
         if not diff.strip():
-            self.done.emit(set(), set(), set())
+            self.done.emit(set(), set(), set(), self._generation)
         else:
             added, modified, deleted = _parse_diff(diff)
             if not self._cancelled:
-                self.done.emit(added, modified, deleted)
+                self.done.emit(added, modified, deleted, self._generation)
 
 
 def _parse_diff(diff_output: str) -> tuple[set[int], set[int], set[int]]:
@@ -175,6 +185,7 @@ class GitGutter(QObject):
         self._mw = main_window
         self._active_editor: EditorWidget | None = None
         self._worker: _GitDiffWorker | None = None
+        self._gen = 0
         self._old_workers: list = []
         self._repo_worker: _GitRepoCheckWorker | None = None
 
@@ -224,7 +235,7 @@ class GitGutter(QObject):
     def _cancel_worker(self) -> None:
         # Elimina worker precedenti non più in esecuzione
         self._old_workers[:] = [
-            w for w in self._old_workers if w.isRunning()
+            w for w in self._old_workers if _worker_is_running(w)
         ]
         if self._worker is not None:
             self._worker.cancel()
@@ -264,8 +275,11 @@ class GitGutter(QObject):
             return
 
         self._cancel_worker()
-        worker = _GitDiffWorker(editor.file_path)
-        worker.done.connect(lambda a, m, d, ed=editor: self._on_diff_done(a, m, d, ed))
+        self._gen += 1
+        gen = self._gen
+        worker = _GitDiffWorker(editor.file_path, gen)
+        worker.done.connect(lambda a, m, d, g, ed=editor: self._on_diff_done(a, m, d, ed, g))
+        worker.finished.connect(worker.deleteLater)
         self._worker = worker
         self._old_workers.append(worker)
         worker.start()
@@ -289,10 +303,11 @@ class GitGutter(QObject):
                 pass
 
     def _on_diff_done(self, added: set, modified: set, deleted: set,
-                      editor: EditorWidget) -> None:
-        if editor is not self._active_editor:
-            return
-        self._worker = None
+                      editor: EditorWidget, gen: int) -> None:
+        if gen != self._gen or editor is not self._active_editor:
+            return  # risultato stantio di un worker già sostituito
+        if self.sender() is self._worker:
+            self._worker = None
         try:
             editor.update_git_gutter(added, modified, deleted)
         except Exception:

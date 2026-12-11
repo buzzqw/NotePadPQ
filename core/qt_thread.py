@@ -23,6 +23,21 @@ from PyQt6.QtCore import QThread
 _RUNNING: set[QThread] = set()
 
 
+def safe_thread_target(fn):
+    """Avvolge il target di un threading.Thread nudo che emette segnali Qt.
+
+    Se il widget proprietario del segnale viene distrutto mentre il fetch
+    è in volo, ``signal.emit`` solleva RuntimeError ("wrapped C/C++ object
+    has been deleted") nel thread: va ingoiato, il risultato non ha più
+    un destinatario (niente traceback nel thread né slot su morti)."""
+    def _run():
+        try:
+            fn()
+        except RuntimeError:
+            pass
+    return _run
+
+
 class SafeQThread(QThread):
     """Drop-in replacement for ``QThread`` subclasses that run in ``run()``."""
 

@@ -15,6 +15,7 @@ from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
 from core.qt_thread import SafeQThread
+from i18n.i18n import tr
 
 _ACTIVE_VIM_WORKERS: set = set()
 
@@ -351,7 +352,7 @@ class VimMode(QObject):
         if self._shell_worker is not None and self._shell_worker.isRunning():
             self._filter_snapshot = None
             QMessageBox.information(
-                self._ed, "Vim", "Un comando shell è già in esecuzione.")
+                self._ed, "Vim", tr("vim.shell_already_running"))
             return
         cwd = (str(self._ed.file_path.parent)
                if self._ed.file_path else None)
@@ -379,18 +380,18 @@ class VimMode(QObject):
         if returncode:
             QMessageBox.warning(
                 self._ed, "Vim filter",
-                stderr or f"Comando terminato con codice {returncode}.")
+                stderr or tr("vim.command_exit_code", code=returncode))
             return
         if (self._ed.getSelection() != snapshot[0]
                 or self._ed.selectedText() != snapshot[1]):
             QMessageBox.warning(
                 self._ed, "Vim filter",
-                "La selezione è cambiata durante l'esecuzione del comando.")
+                tr("vim.selection_changed"))
             return
         preview = stdout[:2000]
         answer = QMessageBox.question(
             self._ed, "Vim filter",
-            f"Sostituire la selezione con questo output?\n\n{preview}")
+            tr("vim.replace_selection", preview=preview))
         if answer == QMessageBox.StandardButton.Yes:
             self._ed.replaceSelectedText(stdout)
             self._last_change = ("insert", stdout)
@@ -398,11 +399,11 @@ class VimMode(QObject):
     def _run_shell_command(self, command: str) -> None:
         """Esegue :!comando senza selezione e rende sempre visibile l'esito."""
         if not command:
-            QMessageBox.information(self._ed, "Vim command", "Specifica un comando dopo :!.")
+            QMessageBox.information(self._ed, "Vim command", tr("vim.specify_command"))
             return
         answer = QMessageBox.question(
-            self._ed, "Esegui comando shell",
-            f"Eseguire nella cartella del file corrente?\n\n{command}",
+            self._ed, tr("vim.run_shell_title"),
+            tr("vim.run_in_folder", command=command),
         )
         if answer != QMessageBox.StandardButton.Yes:
             return

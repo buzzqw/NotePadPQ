@@ -58,7 +58,7 @@ class GitBlameManager:
         self._blame_worker: _BlameWorker | None = None
         self._old_blame_workers: list = []
 
-        self._timer = QTimer()
+        self._timer = QTimer(main_window)
         self._timer.setSingleShot(True)
         self._timer.setInterval(500)
         self._timer.timeout.connect(self._update)
@@ -80,6 +80,7 @@ class GitBlameManager:
     # ── Gestione editor ──────────────────────────────────────────────────────
 
     def _on_editor_changed(self, editor: EditorWidget | None) -> None:
+        self._timer.stop()
         if self._editor:
             try:
                 self._editor.cursor_changed.disconnect(self._on_cursor)

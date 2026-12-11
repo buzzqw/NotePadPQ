@@ -21,6 +21,8 @@ from pathlib import Path
 from PyQt6.QtCore import QStandardPaths
 from PyQt6.QtGui import QFontDatabase
 
+from core.external_open import clean_subprocess_env as _clean_env
+
 # ─── Costanti piattaforma ─────────────────────────────────────────────────────
 
 IS_LINUX   = sys.platform.startswith("linux")
@@ -200,16 +202,16 @@ def open_path_in_filemanager(path: Path) -> bool:
         if IS_WINDOWS:
             # explorer.exe accetta sia file che directory
             target = str(path.parent) if path.is_file() else str(path)
-            subprocess.Popen(["explorer", target])
+            subprocess.Popen(["explorer", target], env=_clean_env())
         elif IS_MAC:
-            subprocess.Popen(["open", str(path.parent if path.is_file() else path)])
+            subprocess.Popen(["open", str(path.parent if path.is_file() else path)], env=_clean_env())
         else:
             # Linux / BSD — prova i file manager più comuni
             target = str(path.parent if path.is_file() else path)
             for fm in ["xdg-open", "nautilus", "thunar", "dolphin",
                        "nemo", "pcmanfm", "xfce4-file-manager"]:
                 if _command_exists(fm):
-                    subprocess.Popen([fm, target])
+                    subprocess.Popen([fm, target], env=_clean_env())
                     return True
             return False
         return True
@@ -233,19 +235,21 @@ def open_terminal_in_folder(folder: str) -> bool:
 
     try:
         if terminal_cmd:
-            cmd_str = terminal_cmd.replace("{DIR}", folder)
-            subprocess.Popen(shlex.split(cmd_str))
+            # Split PRIMA della sostituzione: una cartella con spazi non
+            # deve spezzarsi in più argomenti (prima: replace poi split).
+            argv = [arg.replace("{DIR}", folder) for arg in shlex.split(terminal_cmd)]
+            subprocess.Popen(argv, env=_clean_env())
             return True
 
         if IS_WINDOWS:
             try:
-                subprocess.Popen(["wt.exe", "-d", folder])
+                subprocess.Popen(["wt.exe", "-d", folder], env=_clean_env())
             except FileNotFoundError:
-                subprocess.Popen(["cmd.exe", "/K", f"cd /d {folder}"])
+                subprocess.Popen(["cmd.exe", "/K", f"cd /d {subprocess.list2cmdline([folder])}"], env=_clean_env())
             return True
 
         if IS_MAC:
-            subprocess.Popen(["open", "-a", "Terminal", folder])
+            subprocess.Popen(["open", "-a", "Terminal", folder], env=_clean_env())
             return True
 
         # Linux / BSD — prova i terminali più comuni
@@ -258,11 +262,11 @@ def open_terminal_in_folder(folder: str) -> bool:
             ["kitty", f"--directory={folder}"],
             ["lxterminal", f"--working-directory={folder}"],
             ["mate-terminal", f"--working-directory={folder}"],
-            ["xterm", "-e", f"bash -c 'cd {folder!r}; exec bash'"],
+            ["xterm", "-e", f"bash -c 'cd {shlex.quote(folder)}; exec bash'"],
         ]
         for cmd in terminals:
             try:
-                subprocess.Popen(cmd)
+                subprocess.Popen(cmd, env=_clean_env())
                 return True
             except FileNotFoundError:
                 continue

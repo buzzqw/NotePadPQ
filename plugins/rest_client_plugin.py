@@ -709,7 +709,7 @@ class _RequestWizard(QWizard):
 
     def __init__(self, request: HttpRequest, envs: list[EnvProfile], parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Wizard nuova richiesta HTTP")
+        self.setWindowTitle(tr("plugin.rest_client.wizard_title"))
         self.resize(620, 480)
         self.setWizardStyle(QWizard.WizardStyle.ModernStyle)
 
@@ -725,7 +725,7 @@ class _RequestWizard(QWizard):
 
     def _page_method(self) -> QWizardPage:
         page = QWizardPage()
-        page.setTitle("Passo 1 — Metodo e URL")
+        page.setTitle(tr("plugin.rest_client.wizard_step1"))
         page.setSubTitle(
             "Scegli il metodo HTTP e inserisci l'URL della risorsa.\n"
             "Usa {{VARIABILE}} per inserire valori dall'ambiente (es. {{base_url}})."
@@ -758,7 +758,7 @@ class _RequestWizard(QWizard):
 
     def _page_auth(self) -> QWizardPage:
         page = QWizardPage()
-        page.setTitle("Passo 2 — Autenticazione")
+        page.setTitle(tr("plugin.rest_client.wizard_step2"))
         page.setSubTitle(
             "Seleziona il tipo di autenticazione da usare.\n"
             "Lascia 'Nessuna' se l'API è pubblica."
@@ -771,7 +771,7 @@ class _RequestWizard(QWizard):
         lay.addRow("Tipo auth:", self._w_auth_type)
 
         self._w_auth_val = QLineEdit(self._req.auth_value)
-        self._w_auth_val.setPlaceholderText("Token / user:password / API key")
+        self._w_auth_val.setPlaceholderText(tr("plugin.rest_client.auth_hint_short"))
         self._w_auth_val.setEchoMode(QLineEdit.EchoMode.Normal)
         lay.addRow("Valore:", self._w_auth_val)
 
@@ -792,7 +792,7 @@ class _RequestWizard(QWizard):
 
     def _page_body(self) -> QWizardPage:
         page = QWizardPage()
-        page.setTitle("Passo 3 — Body")
+        page.setTitle(tr("plugin.rest_client.wizard_step3"))
         page.setSubTitle(
             "Inserisci il corpo della richiesta (solo per POST/PUT/PATCH).\n"
             "Per GET/DELETE/HEAD puoi lasciare 'Nessuno'."
@@ -800,7 +800,7 @@ class _RequestWizard(QWizard):
         lay = QVBoxLayout(page)
 
         row = QHBoxLayout()
-        row.addWidget(QLabel("Tipo body:"))
+        row.addWidget(QLabel(tr("plugin.rest_client.body_type")))
         self._w_body_type = QComboBox()
         self._w_body_type.addItems(_BODY_TYPES)
         self._w_body_type.setCurrentText(self._req.body_type)
@@ -819,7 +819,7 @@ class _RequestWizard(QWizard):
         lay.addWidget(self._w_body)
 
         # tasto per inserire template JSON
-        btn_tpl = QPushButton("Inserisci template JSON")
+        btn_tpl = QPushButton(tr("plugin.rest_client.insert_json_template"))
         btn_tpl.clicked.connect(lambda: self._w_body.setPlainText('{\n  "chiave": "valore"\n}'))
         lay.addWidget(btn_tpl)
 
@@ -829,7 +829,7 @@ class _RequestWizard(QWizard):
 
     def _page_headers(self) -> QWizardPage:
         page = QWizardPage()
-        page.setTitle("Passo 4 — Headers aggiuntivi")
+        page.setTitle(tr("plugin.rest_client.wizard_step4"))
         page.setSubTitle(
             "Aggiungi eventuali header personalizzati (es. Accept, X-Request-Id).\n"
             "Content-Type viene aggiunto automaticamente in base al body scelto."
@@ -845,9 +845,9 @@ class _RequestWizard(QWizard):
         lay.addWidget(self._w_headers)
 
         btn_row = QHBoxLayout()
-        btn_add = QPushButton("+ Aggiungi header")
+        btn_add = QPushButton(tr("plugin.rest_client.add_header"))
         btn_add.clicked.connect(lambda: self._add_header_row("", ""))
-        btn_del = QPushButton("- Rimuovi selezionato")
+        btn_del = QPushButton(tr("plugin.rest_client.remove_selected"))
         btn_del.clicked.connect(self._remove_selected_header)
         btn_row.addWidget(btn_add)
         btn_row.addWidget(btn_del)
@@ -898,7 +898,7 @@ class _EnvDialog(QDialog):
 
     def __init__(self, envs: list[EnvProfile], parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Variabili d'ambiente")
+        self.setWindowTitle(tr("plugin.rest_client.env_variables"))
         self.resize(540, 400)
         self._envs = [EnvProfile(e.name, dict(e.variables)) for e in envs]
         self._build_ui()
@@ -911,11 +911,11 @@ class _EnvDialog(QDialog):
         for e in self._envs:
             self._env_list.addItem(e.name)
         self._env_list.currentIndexChanged.connect(self._load_env)
-        top.addWidget(QLabel("Ambiente:"))
+        top.addWidget(QLabel(tr("plugin.rest_client.environment_label")))
         top.addWidget(self._env_list)
-        btn_new = QPushButton("+ Nuovo")
+        btn_new = QPushButton(tr("plugin.rest_client.new_item"))
         btn_new.clicked.connect(self._new_env)
-        btn_del = QPushButton("- Elimina")
+        btn_del = QPushButton(tr("plugin.rest_client.delete_item"))
         btn_del.clicked.connect(self._del_env)
         top.addWidget(btn_new)
         top.addWidget(btn_del)
@@ -927,9 +927,9 @@ class _EnvDialog(QDialog):
         lay.addWidget(self._table)
 
         btn_row = QHBoxLayout()
-        btn_add = QPushButton("+ Aggiungi variabile")
+        btn_add = QPushButton(tr("plugin.rest_client.add_variable"))
         btn_add.clicked.connect(lambda: self._add_var("", ""))
-        btn_rem = QPushButton("- Rimuovi variabile")
+        btn_rem = QPushButton(tr("plugin.rest_client.remove_variable"))
         btn_rem.clicked.connect(self._remove_var)
         btn_row.addWidget(btn_add)
         btn_row.addWidget(btn_rem)
@@ -978,7 +978,7 @@ class _EnvDialog(QDialog):
     def _del_env(self):
         idx = self._env_list.currentIndex()
         if idx < 0 or len(self._envs) <= 1:
-            QMessageBox.warning(self, "Attenzione", "Deve esistere almeno un ambiente.")
+            QMessageBox.warning(self, tr("plugin.rest_client.attention"), tr("plugin.rest_client.need_environment"))
             return
         self._save_current()
         self._envs.pop(idx)
@@ -1454,18 +1454,18 @@ class _RestPanel(QWidget):
         sidebar_toolbar = QHBoxLayout()
         sidebar_toolbar.setContentsMargins(6, 6, 6, 4)
         sidebar_toolbar.setSpacing(4)
-        lbl_coll = QLabel("Collection")
+        lbl_coll = QLabel(tr("plugin.rest_client.collection"))
         self._lbl_coll = lbl_coll
         sidebar_toolbar.addWidget(lbl_coll)
         sidebar_toolbar.addStretch()
         btn_add_folder = QPushButton("+dir")
-        btn_add_folder.setToolTip("Nuova cartella")
+        btn_add_folder.setToolTip(tr("plugin.rest_client.new_folder"))
         btn_add_folder.setFixedSize(26, 22)
         btn_add_folder.clicked.connect(self._add_folder)
         self._sidebar_icon_btns.append(btn_add_folder)
         sidebar_toolbar.addWidget(btn_add_folder)
         btn_add_req = QPushButton("+")
-        btn_add_req.setToolTip("Salva richiesta corrente nella collection")
+        btn_add_req.setToolTip(tr("plugin.rest_client.tooltip_save_collection"))
         btn_add_req.setFixedSize(26, 22)
         btn_add_req.clicked.connect(self._add_to_collection)
         self._sidebar_icon_btns.append(btn_add_req)
@@ -1497,7 +1497,7 @@ class _RestPanel(QWidget):
         sidebar_lay.addWidget(sep2)
 
         # Label cronologia
-        lbl_hist = QLabel("Cronologia")
+        lbl_hist = QLabel(tr("plugin.rest_client.history"))
         self._lbl_hist = lbl_hist
         sidebar_lay.addWidget(lbl_hist)
 
@@ -1580,10 +1580,10 @@ class _RestPanel(QWidget):
         name_bar = QHBoxLayout()
         name_bar.setSpacing(6)
         self._req_name_edit = QLineEdit()
-        self._req_name_edit.setPlaceholderText("Nome richiesta (opzionale)")
+        self._req_name_edit.setPlaceholderText(tr("plugin.rest_client.request_name_optional"))
         name_bar.addWidget(self._req_name_edit, stretch=1)
 
-        lbl_env = QLabel("Ambiente:")
+        lbl_env = QLabel(tr("plugin.rest_client.environment_label"))
         self._lbl_env = lbl_env
         name_bar.addWidget(lbl_env)
         self._env_cb = QComboBox()
@@ -1609,12 +1609,12 @@ class _RestPanel(QWidget):
         self._url_edit.setPlaceholderText("https://api.esempio.com/endpoint  oppure  {{base_url}}/path")
         req_bar.addWidget(self._url_edit, stretch=1)
 
-        self._btn_send = QPushButton("Invia")
+        self._btn_send = QPushButton(tr("plugin.rest_client.send"))
         self._btn_send.setFixedWidth(80)
         self._btn_send.clicked.connect(self._send_request)
         req_bar.addWidget(self._btn_send)
 
-        self._btn_abort = QPushButton("Stop")
+        self._btn_abort = QPushButton(tr("plugin.rest_client.stop"))
         self._btn_abort.setFixedWidth(45)
         self._btn_abort.setEnabled(False)
         self._btn_abort.setStyleSheet("color: #f44747;")
@@ -1627,7 +1627,7 @@ class _RestPanel(QWidget):
         opts_bar = QHBoxLayout()
         opts_bar.setSpacing(6)
 
-        opts_bar.addWidget(QLabel("Timeout:"))
+        opts_bar.addWidget(QLabel(tr("plugin.rest_client.timeout_label")))
         self._timeout_spin = QSpinBox()
         self._timeout_spin.setRange(1, 300)
         self._timeout_spin.setValue(30)
@@ -1635,11 +1635,11 @@ class _RestPanel(QWidget):
         self._timeout_spin.setFixedWidth(65)
         opts_bar.addWidget(self._timeout_spin)
 
-        self._ssl_chk = QCheckBox("SSL verify")
+        self._ssl_chk = QCheckBox(tr("plugin.rest_client.ssl_verify"))
         self._ssl_chk.setChecked(True)
         opts_bar.addWidget(self._ssl_chk)
 
-        self._redirect_chk = QCheckBox("Redirect")
+        self._redirect_chk = QCheckBox(tr("plugin.rest_client.redirect"))
         self._redirect_chk.setChecked(True)
         opts_bar.addWidget(self._redirect_chk)
 
@@ -1683,7 +1683,7 @@ class _RestPanel(QWidget):
         auth_lay = QFormLayout(auth_w)
         auth_lay.setContentsMargins(16, 14, 16, 14)
         auth_lay.setSpacing(10)
-        lbl_auth_title = QLabel("Autenticazione")
+        lbl_auth_title = QLabel(tr("plugin.rest_client.authentication"))
         self._lbl_auth_title = lbl_auth_title
         auth_lay.addRow(lbl_auth_title)
         self._auth_type_cb = QComboBox()
@@ -1691,11 +1691,11 @@ class _RestPanel(QWidget):
         self._auth_type_cb.currentTextChanged.connect(self._auth_type_changed)
         auth_lay.addRow("Tipo:", self._auth_type_cb)
         self._auth_val_edit = QLineEdit()
-        self._auth_val_edit.setPlaceholderText("Token / user:pass / API-key")
+        self._auth_val_edit.setPlaceholderText(tr("plugin.rest_client.auth_hint"))
         self._auth_val_edit.setEchoMode(QLineEdit.EchoMode.Password)
         auth_lay.addRow("Valore:", self._auth_val_edit)
         # checkbox mostra/nascondi token
-        self._auth_show_chk = QCheckBox("Mostra valore")
+        self._auth_show_chk = QCheckBox(tr("plugin.rest_client.show_value"))
         self._auth_show_chk.toggled.connect(
             lambda on: self._auth_val_edit.setEchoMode(
                 QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password
@@ -1703,7 +1703,7 @@ class _RestPanel(QWidget):
         )
         auth_lay.addRow("", self._auth_show_chk)
         self._auth_hdr_edit = QLineEdit("X-Api-Key")
-        self._auth_hdr_edit.setPlaceholderText("Nome header (solo API Key)")
+        self._auth_hdr_edit.setPlaceholderText(tr("plugin.rest_client.api_key_header_name"))
         self._auth_hdr_edit.setEnabled(False)
         auth_lay.addRow("Header (API Key):", self._auth_hdr_edit)
 
@@ -1722,7 +1722,7 @@ class _RestPanel(QWidget):
         self._oauth2_client_secret.setPlaceholderText("client_secret")
         oauth2_lay.addRow("Client Secret:", self._oauth2_client_secret)
         self._oauth2_scope = QLineEdit()
-        self._oauth2_scope.setPlaceholderText("read write (opzionale)")
+        self._oauth2_scope.setPlaceholderText(tr("plugin.rest_client.scope_hint"))
         oauth2_lay.addRow("Scope:", self._oauth2_scope)
         self._oauth2_widget.setVisible(False)
         auth_lay.addRow(self._oauth2_widget)
@@ -1742,8 +1742,8 @@ class _RestPanel(QWidget):
         self._body_type_cb.addItems(_BODY_TYPES)
         body_bar.addWidget(self._body_type_cb)
         body_bar.addStretch()
-        btn_prettify_body = QPushButton("Formatta")
-        btn_prettify_body.setToolTip("Formatta il body JSON")
+        btn_prettify_body = QPushButton(tr("plugin.rest_client.format_btn"))
+        btn_prettify_body.setToolTip(tr("plugin.rest_client.format_json_body"))
         btn_prettify_body.clicked.connect(self._prettify_body)
         self._btn_prettify = btn_prettify_body
         body_bar.addWidget(btn_prettify_body)
@@ -1758,7 +1758,7 @@ class _RestPanel(QWidget):
         self._multipart_widget = QWidget()
         mp_lay = QVBoxLayout(self._multipart_widget)
         mp_lay.setContentsMargins(0, 4, 0, 0)
-        mp_lay.addWidget(QLabel("File upload (per multipart):"))
+        mp_lay.addWidget(QLabel(tr("plugin.rest_client.file_upload_label")))
         self._mp_table = QTableWidget(0, 3)
         self._mp_table.setHorizontalHeaderLabels(["Nome campo", "Percorso file", ""])
         self._mp_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
@@ -1799,7 +1799,7 @@ class _RestPanel(QWidget):
         pre_w = QWidget()
         pre_lay = QVBoxLayout(pre_w)
         pre_lay.setContentsMargins(4, 4, 4, 4)
-        lbl_pre = QLabel("Dichiarazione JSON eseguita prima dell'invio (nessun codice Python):")
+        lbl_pre = QLabel(tr("plugin.rest_client.pre_request_decl_label"))
         self._lbl_pre = lbl_pre
         pre_lay.addWidget(lbl_pre)
         self._pre_req_edit = QTextEdit()
@@ -1827,7 +1827,7 @@ class _RestPanel(QWidget):
         # status bar risposta (status badge + time + size + pulsanti)
         resp_status_bar = QHBoxLayout()
         resp_status_bar.setSpacing(8)
-        lbl_resp = QLabel("Risposta")
+        lbl_resp = QLabel(tr("plugin.rest_client.response"))
         self._lbl_resp = lbl_resp
         resp_status_bar.addWidget(lbl_resp)
         self._status_lbl = QLabel("—")
@@ -1841,19 +1841,19 @@ class _RestPanel(QWidget):
         self._resp_view_cb.currentTextChanged.connect(self._toggle_resp_view)
         resp_status_bar.addWidget(self._resp_view_cb)
 
-        self._btn_copy_resp = QPushButton("Copia")
-        self._btn_copy_resp.setToolTip("Copia risposta negli appunti")
+        self._btn_copy_resp = QPushButton(tr("plugin.rest_client.copy_btn"))
+        self._btn_copy_resp.setToolTip(tr("plugin.rest_client.copy_response"))
         self._btn_copy_resp.setFixedSize(26, 22)
         self._btn_copy_resp.clicked.connect(self._copy_response)
         resp_status_bar.addWidget(self._btn_copy_resp)
 
-        self._btn_open_in_editor = QPushButton("Apri in editor")
-        self._btn_open_in_editor.setToolTip("Apri la risposta in un nuovo tab dell'editor")
+        self._btn_open_in_editor = QPushButton(tr("plugin.rest_client.open_in_editor"))
+        self._btn_open_in_editor.setToolTip(tr("plugin.rest_client.tooltip_open_editor"))
         self._btn_open_in_editor.clicked.connect(self._open_response_in_editor)
         resp_status_bar.addWidget(self._btn_open_in_editor)
 
-        self._btn_save_resp = QPushButton("Salva")
-        self._btn_save_resp.setToolTip("Salva la risposta su file")
+        self._btn_save_resp = QPushButton(tr("plugin.rest_client.save_btn"))
+        self._btn_save_resp.setToolTip(tr("plugin.rest_client.save_response_file"))
         self._btn_save_resp.clicked.connect(self._save_response)
         resp_status_bar.addWidget(self._btn_save_resp)
 
@@ -1935,8 +1935,8 @@ class _RestPanel(QWidget):
         resp_panel_lay.addWidget(resp_tabs, stretch=1)
 
         # pulsante inserisci (nascosto nella status bar, spostato qui sotto)
-        self._btn_insert_resp = QPushButton("Inserisci nel cursore")
-        self._btn_insert_resp.setToolTip("Inserisce il body della risposta nella posizione del cursore nell'editor attivo")
+        self._btn_insert_resp = QPushButton(tr("plugin.rest_client.insert_at_cursor"))
+        self._btn_insert_resp.setToolTip(tr("plugin.rest_client.tooltip_insert_cursor"))
         self._btn_insert_resp.clicked.connect(self._insert_response)
         # (non aggiunto al layout, disponibile via context menu / menu azione)
 
@@ -1970,7 +1970,7 @@ class _RestPanel(QWidget):
         is_multipart = (t == "Multipart (form-data)")
         self._multipart_widget.setVisible(is_multipart)
         if is_multipart:
-            self._body_edit.setPlaceholderText("key=value (una per riga)")
+            self._body_edit.setPlaceholderText(tr("plugin.rest_client.kv_placeholder"))
         elif t == "JSON":
             self._body_edit.setPlaceholderText('{\n  "chiave": "valore"\n}')
         elif t == "XML":
@@ -1978,7 +1978,7 @@ class _RestPanel(QWidget):
         elif t == "Nessuno":
             self._body_edit.setPlaceholderText("")
         else:
-            self._body_edit.setPlaceholderText("key=value (una per riga)")
+            self._body_edit.setPlaceholderText(tr("plugin.rest_client.kv_placeholder"))
 
     def _add_multipart_row(self):
         from PyQt6.QtWidgets import QFileDialog
@@ -2122,7 +2122,7 @@ class _RestPanel(QWidget):
             if req.method == "GET":
                 req.method = "POST"
         self._apply_request(req)
-        QMessageBox.information(self, "cURL importato",
+        QMessageBox.information(self, tr("plugin.rest_client.curl_imported"),
             f"Richiesta importata:\n  {req.method} {req.url}")
 
     # ── Wizard ────────────────────────────────────────────────────────────────
@@ -2248,7 +2248,7 @@ class _RestPanel(QWidget):
         is_folder = item.data(0, Qt.ItemDataRole.UserRole) == "folder"
         label = "la cartella e tutte le sue richieste" if is_folder else "questa richiesta"
         if QMessageBox.question(
-            self, "Elimina", f"Eliminare {label}?",
+            self, tr("plugin.rest_client.delete_title"), f"Eliminare {label}?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         ) != QMessageBox.StandardButton.Yes:
             return
@@ -2325,7 +2325,7 @@ class _RestPanel(QWidget):
             blocks = [r.to_http_file_block() for r in self._collection]
             with open(path, "w", encoding="utf-8") as f:
                 f.write("\n\n###\n\n".join(blocks))
-        QMessageBox.information(self, "Salvato", f"Collection salvata in:\n{path}")
+        QMessageBox.information(self, tr("plugin.rest_client.saved"), f"Collection salvata in:\n{path}")
 
     def _load_collection(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -2346,9 +2346,9 @@ class _RestPanel(QWidget):
             else:
                 self._collection = self._parse_http_file(path)
             self._refresh_collection_ui()
-            QMessageBox.information(self, "Caricato", f"{len(self._collection)} richieste caricate.")
+            QMessageBox.information(self, tr("plugin.rest_client.loaded"), f"{len(self._collection)} richieste caricate.")
         except Exception as exc:
-            QMessageBox.critical(self, "Errore", f"Impossibile caricare:\n{exc}")
+            QMessageBox.critical(self, tr("plugin.rest_client.error_title"), f"Impossibile caricare:\n{exc}")
 
     def _parse_http_file(self, path: str) -> list[HttpRequest]:
         """Parser minimale per file .http (formato VS Code REST Client)."""
@@ -2500,7 +2500,7 @@ class _RestPanel(QWidget):
     def _send_request(self):
         req = self._collect_current()
         if not req.url:
-            QMessageBox.warning(self, "Attenzione", "Inserisci un URL prima di inviare.")
+            QMessageBox.warning(self, tr("plugin.rest_client.attention"), tr("plugin.rest_client.url_required"))
             return
 
         env_name = self._env_cb.currentText()
@@ -2514,14 +2514,14 @@ class _RestPanel(QWidget):
                     _safe_pre_request_variables(req.pre_script, self._last_response_body)
                 )
             except Exception as e:
-                QMessageBox.warning(self, "Dichiarazione pre-request",
+                QMessageBox.warning(self, tr("plugin.rest_client.pre_request_decl"),
                                     f"Dichiarazione non valida:\n{e}")
                 return
 
         self._btn_send.setEnabled(False)
         self._btn_abort.setEnabled(True)
         self._progress.setVisible(True)
-        self._status_lbl.setText("\u23f3 In attesa...")
+        self._status_lbl.setText(tr("plugin.rest_client.waiting"))
         self._resp_body.clear()
 
         # aggiungi a cronologia
@@ -2550,7 +2550,7 @@ class _RestPanel(QWidget):
             self._btn_send.setEnabled(True)
             self._btn_abort.setEnabled(False)
             self._progress.setVisible(False)
-            self._status_lbl.setText("\u26a0 Richiesta annullata")
+            self._status_lbl.setText(tr("plugin.rest_client.request_cancelled"))
 
     def shutdown(self) -> None:
         """Cancel an active request and wait briefly without blocking shutdown."""
@@ -2600,7 +2600,7 @@ class _RestPanel(QWidget):
 
         msg = f"<b>cURL:</b><br><pre>{curl}</pre><br><b>Python:</b><br><pre>{python}</pre><br><b>JavaScript:</b><br><pre>{js}</pre>"
         box = QMessageBox(self)
-        box.setWindowTitle("Code snippets")
+        box.setWindowTitle(tr("plugin.rest_client.code_snippets"))
         box.setTextFormat(Qt.TextFormat.RichText)
         box.setText(msg)
         box.setStandardButtons(QMessageBox.StandardButton.Ok)
@@ -2755,7 +2755,7 @@ class _RestPanel(QWidget):
                 pretty = minidom.parseString(text.encode()).toprettyxml(indent="  ")
                 self._body_edit.setPlainText(pretty)
             except Exception:
-                QMessageBox.information(self, "Formatta", "Non è possibile formattare il testo (non è JSON/XML valido).")
+                QMessageBox.information(self, tr("plugin.rest_client.format_btn"), tr("plugin.rest_client.format_failed"))
 
     def _toggle_resp_view(self, mode: str):
         """Cambia la visualizzazione della risposta: Pretty o Raw."""
@@ -2769,7 +2769,7 @@ class _RestPanel(QWidget):
         """Salva la risposta corrente su file."""
         body = self._resp_body.toPlainText()
         if not body:
-            QMessageBox.information(self, "REST Client", "Nessuna risposta da salvare.")
+            QMessageBox.information(self, tr("plugin.rest_client.title"), tr("plugin.rest_client.no_response_to_save"))
             return
         ct = getattr(self, "_last_content_type", "")
         if "json" in ct:
@@ -2789,9 +2789,9 @@ class _RestPanel(QWidget):
             try:
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(body)
-                QMessageBox.information(self, "Salvato", f"Risposta salvata in:\n{path}")
+                QMessageBox.information(self, tr("plugin.rest_client.saved"), f"Risposta salvata in:\n{path}")
             except Exception as exc:
-                QMessageBox.critical(self, "Errore", f"Impossibile salvare:\n{exc}")
+                QMessageBox.critical(self, tr("plugin.rest_client.error_title"), f"Impossibile salvare:\n{exc}")
 
     def _copy_response(self):
         QApplication.clipboard().setText(self._resp_body.toPlainText())
@@ -2800,7 +2800,7 @@ class _RestPanel(QWidget):
         """Apre il body della risposta in un nuovo tab dell'editor con la sintassi corretta."""
         body = self._resp_body.toPlainText()
         if not body:
-            QMessageBox.information(self, "REST Client", "Nessuna risposta da aprire.")
+            QMessageBox.information(self, tr("plugin.rest_client.title"), tr("plugin.rest_client.no_response_to_open"))
             return
         try:
             mw = self._mw
@@ -2822,10 +2822,10 @@ class _RestPanel(QWidget):
                     elif "html" in ct:
                         tab.set_language("html")
             else:
-                QMessageBox.warning(self, "REST Client",
-                    "Impossibile aprire un nuovo tab: editor non trovato.")
+                QMessageBox.warning(self, tr("plugin.rest_client.title"),
+                    tr("plugin.rest_client.editor_not_found"))
         except Exception as exc:
-            QMessageBox.warning(self, "REST Client", f"Errore apertura tab:\n{exc}")
+            QMessageBox.warning(self, tr("plugin.rest_client.title"), f"Errore apertura tab:\n{exc}")
 
     def _insert_response(self):
         """Inserisce il body della risposta nell'editor attivo al cursore."""
@@ -3030,7 +3030,7 @@ class _CollectionRunnerDialog(QDialog):
         self._abort_event = threading.Event()
         self._current_worker = None
         self._checked_items: list[int] = []
-        self.setWindowTitle("Collection Runner")
+        self.setWindowTitle(tr("plugin.rest_client.collection_runner"))
         self.resize(700, 500)
         self._build_ui()
         self.runner_started.connect(self._on_runner_started)
@@ -3042,7 +3042,7 @@ class _CollectionRunnerDialog(QDialog):
 
         # Selezione ambiente
         env_row = QHBoxLayout()
-        env_row.addWidget(QLabel("Profilo ambiente:"))
+        env_row.addWidget(QLabel(tr("plugin.rest_client.environment_profile")))
         self._env_cb = QComboBox()
         for e in self._envs:
             self._env_cb.addItem(e.name)
@@ -3053,8 +3053,8 @@ class _CollectionRunnerDialog(QDialog):
         self._delay_spin.setRange(0, 5000)
         self._delay_spin.setValue(200)
         self._delay_spin.setSuffix(" ms delay")
-        self._delay_spin.setToolTip("Ritardo tra una richiesta e l'altra")
-        env_row.addWidget(QLabel("Delay:"))
+        self._delay_spin.setToolTip(tr("plugin.rest_client.delay_between"))
+        env_row.addWidget(QLabel(tr("plugin.rest_client.delay_label")))
         env_row.addWidget(self._delay_spin)
         lay.addLayout(env_row)
 
@@ -3077,7 +3077,7 @@ class _CollectionRunnerDialog(QDialog):
 
         # Pulsanti
         btn_row = QHBoxLayout()
-        self._btn_run = QPushButton("\u25b6 Esegui")
+        self._btn_run = QPushButton(tr("plugin.rest_client.run_btn"))
         self._btn_run.setStyleSheet("font-weight:bold; padding:6px 16px; background:#238636; color:white; border-radius:4px;")
         self._btn_run.clicked.connect(self._run)
         btn_row.addWidget(self._btn_run)

@@ -131,7 +131,13 @@ def find_bibtex_keys(text: str) -> list[str]:
             break
         end = find_bibtex_entry_end(uncommented, match.end() - 1, match.group(2))
         if end is None:
-            pos = match.end()
+            # Entry sbilanciata: riscansionare da match.end() rifarebbe
+            # scansioni a EOF per ogni '@' successivo (O(n·match)). Salta
+            # alla prossima entry a inizio riga (formato .bib abituale).
+            nxt = uncommented.find("\n@", match.end())
+            if nxt == -1:
+                break
+            pos = nxt + 1
             continue
         parts = split_bibtex_items(uncommented[match.end():end])
         if match.group(1).lower() not in ignored and parts and parts[0].strip():
@@ -179,7 +185,10 @@ def parse_bibtex_entries(text: str) -> dict[str, dict[str, str]]:
             uncommented, match.end() - 1, match.group(2)
         )
         if end is None:
-            pos = match.end()
+            nxt = uncommented.find("\n@", match.end())
+            if nxt == -1:
+                break
+            pos = nxt + 1
             continue
         entry_type = match.group(1).lower()
         parts = split_bibtex_items(uncommented[match.end():end])

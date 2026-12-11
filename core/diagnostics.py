@@ -72,11 +72,26 @@ def _format_fields(fields: dict[str, Any]) -> str:
     return " ".join(f"{key}={_safe_value(value)}" for key, value in fields.items())
 
 
-def _rss_mb() -> float | None:
-    try:
-        import psutil
+# Handle psutil/process risolti una sola volta: _rss_mb() è chiamato a ogni
+# operation() profilata (hot path) e ricreare Process/import sarebbe spreco;
+# se psutil manca, anche il fallimento va cachato, non ritentato a ogni call.
+_RSS_UNSET = object()
+_rss_process = _RSS_UNSET
 
-        return psutil.Process(os.getpid()).memory_info().rss / (1024 * 1024)
+
+def _rss_mb() -> float | None:
+    global _rss_process
+    if _rss_process is _RSS_UNSET:
+        try:
+            import psutil
+
+            _rss_process = psutil.Process(os.getpid())
+        except Exception:
+            _rss_process = None
+    if _rss_process is None:
+        return None
+    try:
+        return _rss_process.memory_info().rss / (1024 * 1024)
     except Exception:
         return None
 

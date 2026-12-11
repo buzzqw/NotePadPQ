@@ -63,7 +63,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.qt_thread import SafeQThread
+from core.qt_thread import SafeQThread, safe_thread_target
 from i18n.i18n import tr
 from ui.busy_indicator import BusyIndicator
 
@@ -2369,7 +2369,7 @@ class DBBrowserWidget(QWidget):
             btn_new_q.setIcon(_ic_newq)
             btn_new_q.setIconSize(_QSize(16, 16))
         else:
-            btn_new_q.setText("+ Query")
+            btn_new_q.setText(tr("db.add_query_btn", default="+ Query"))
         btn_new_q.setFixedSize(28, 26)
         btn_new_q.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_new_q.setToolTip(tr("db_widget.tooltip_new_query"))
@@ -2625,7 +2625,7 @@ class DBBrowserWidget(QWidget):
             except Exception:
                 self._ai_ollama_ready.emit(None)
 
-        threading.Thread(target=_fetch, daemon=True).start()
+        threading.Thread(target=safe_thread_target(_fetch), daemon=True).start()
 
     def _ai_set_ollama_models(self, models) -> None:
         self._ai_refresh_btn.setEnabled(True)
@@ -2679,7 +2679,7 @@ class DBBrowserWidget(QWidget):
             except Exception:
                 self._ai_anthropic_ready.emit(None)
 
-        threading.Thread(target=_fetch, daemon=True).start()
+        threading.Thread(target=safe_thread_target(_fetch), daemon=True).start()
 
     def _ai_set_anthropic_models(self, models) -> None:
         self._ai_refresh_btn.setEnabled(True)

@@ -12,6 +12,7 @@ import ast
 import hashlib
 import importlib.util
 import json
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -85,8 +86,11 @@ class PluginManager:
                 return set(json.loads(
                     self._disabled_path.read_text(encoding="utf-8")
                 ))
-        except Exception:
-            pass
+        except Exception as e:
+            # Fail-open silenzioso riattivava i plugin disabilitati a ogni
+            # riavvio senza traccia: almeno logga.
+            print(f"[plugins] Errore lettura {self._disabled_path}: {e}",
+                  file=sys.stderr)
         return set()
 
     def _load_trusted(self) -> dict[str, dict[str, str]]:
@@ -99,21 +103,24 @@ class PluginManager:
                         name: binding for name, binding in bindings.items()
                         if isinstance(name, str) and isinstance(binding, dict)
                     }
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[plugins] Errore lettura {self._trusted_path}: {e}",
+                  file=sys.stderr)
         return {}
 
     def _save_disabled(self) -> None:
         try:
             atomic_write_json(self._disabled_path, list(self._disabled))
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[plugins] Errore salvataggio {self._disabled_path}: {e}",
+                  file=sys.stderr)
 
     def _save_trusted(self) -> None:
         try:
             atomic_write_json(self._trusted_path, {"bindings": self._trusted})
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[plugins] Errore salvataggio {self._trusted_path}: {e}",
+                  file=sys.stderr)
 
     def _is_user_plugin(self, path: Path) -> bool:
         try:
@@ -320,6 +327,7 @@ class PluginManager:
         entry = self._plugins.get(name)
         if not entry or entry["enabled"]:
             return False
+        fresh_instance = entry["instance"] is None
         try:
             if entry["instance"] is None:
                 is_user_plugin = self._is_user_plugin(entry["path"])
@@ -343,7 +351,21 @@ class PluginManager:
                 entry["instance"] = instance
                 entry["meta"] = meta
 
-            entry["instance"].on_load(self._main_window)
+            try:
+                entry["instance"].on_load(self._main_window)
+            except Exception:
+                if fresh_instance:
+                    # Rollback: un'istanza che ha registrato hook parziali in
+                    # on_load non deve restare in cache, altrimenti il
+                    # prossimo enable richiama on_load sulla stessa istanza
+                    # (doppia registrazione).
+                    inst = entry["instance"]
+                    entry["instance"] = None
+                    try:
+                        inst.on_unload()
+                    except Exception:
+                        pass
+                raise
             entry["enabled"] = True
             self._disabled.discard(name)
             actual_name = entry["meta"]["name"]
@@ -371,13 +393,14 @@ class PluginManager:
             return False
         try:
             entry["instance"].on_unload()
-            entry["enabled"] = False
-            self._disabled.add(name)
-            self._save_disabled()
-            return True
         except Exception as e:
-            print(f"[plugins] Errore disabilitazione {name}: {e}")
-            return False
+            # Stato a metà: tenere "enabled=True" lascerebbe hook
+            # parzialmente rimossi. Si marca comunque disabilitato.
+            print(f"[plugins] Errore on_unload {name}: {e}", file=sys.stderr)
+        entry["enabled"] = False
+        self._disabled.add(name)
+        self._save_disabled()
+        return True
 
     def unload_all(self) -> None:
         """Scarica i plugin attivi prima della chiusura dell'applicazione."""
@@ -395,29 +418,26 @@ class PluginManager:
     def get_all(self) -> dict[str, dict]:
         return dict(self._plugins)
 
-    def notify_editor_changed(self, editor) -> None:
-        for entry in self._plugins.values():
+    def _notify(self, hook: str, arg) -> None:
+        # Snapshot: un callback può abilitare/disabilitare plugin (mutando
+        # il dict) durante l'iterazione. Gli errori sono loggati, non
+        # ingoiati: un plugin rotto deve lasciare traccia.
+        for name, entry in list(self._plugins.items()):
             if entry["enabled"]:
                 try:
-                    entry["instance"].on_editor_changed(editor)
-                except Exception:
-                    pass
+                    getattr(entry["instance"], hook)(arg)
+                except Exception as e:
+                    print(f"[plugins] {hook} fallita per {name}: {e}",
+                          file=sys.stderr)
+
+    def notify_editor_changed(self, editor) -> None:
+        self._notify("on_editor_changed", editor)
 
     def notify_file_opened(self, path: Path) -> None:
-        for entry in self._plugins.values():
-            if entry["enabled"]:
-                try:
-                    entry["instance"].on_file_opened(path)
-                except Exception:
-                    pass
+        self._notify("on_file_opened", path)
 
     def notify_file_saved(self, path: Path) -> None:
-        for entry in self._plugins.values():
-            if entry["enabled"]:
-                try:
-                    entry["instance"].on_file_saved(path)
-                except Exception:
-                    pass
+        self._notify("on_file_saved", path)
 
 
 # ─── Dialog gestione plugin ───────────────────────────────────────────────────

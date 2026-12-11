@@ -50,7 +50,7 @@ class TripleClickFilter(QObject):
         super().__init__(parent)
         self.callback = callback
         self.clicks = 0
-        self.timer = QTimer()
+        self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.reset)
 

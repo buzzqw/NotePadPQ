@@ -64,6 +64,7 @@ _DEFAULTS: dict[str, Any] = {
     "preview/enabled":         False,
     "preview/delay_ms":        500,
     "preview/sync_cursor":     True,
+    "preview/sync_reverse":    True,
     "preview/sync_highlight":  False,
     "preview/external_viewer_command": "",
     "rest/max_response_bytes": 50 * 1024 * 1024,
@@ -79,6 +80,7 @@ _DEFAULTS: dict[str, Any] = {
     "build/latex_auxiliary_auto": False,
     "build/respect_magic_program": True,   # `% !TeX program = ...` sceglie il motore
     "build/latex_auto_clean_retry": True,
+    "build/auto_rerun":       True,
     "build/output_max_lines":  10000,
     "build/timeout_seconds":    300,
     "build/unified_errors":    True,

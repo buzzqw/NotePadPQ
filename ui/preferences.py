@@ -442,6 +442,13 @@ class PreferencesDialog(QDialog):
         self._preview_sync.setToolTip(tr("tooltip.pref_preview_sync"))
         gl.addWidget(self._preview_sync)
 
+        self._preview_sync_reverse = QCheckBox(tr("pref.preview.sync_reverse",
+            default="Clic nel PDF → sorgente (SyncTeX inverso)"))
+        self._preview_sync_reverse.setToolTip(tr("tooltip.pref_preview_sync_reverse",
+            default="Cliccando nel PDF l'editor salta alla riga del sorgente "
+                    "(richiede la compilazione con -synctex=1)."))
+        gl.addWidget(self._preview_sync_reverse)
+
         fl = QFormLayout()
         self._preview_delay = QSpinBox()
         self._preview_delay.setRange(100, 5000)
@@ -497,6 +504,14 @@ class PreferencesDialog(QDialog):
         self._build_unified_errors.setToolTip(tr("tooltip.pref_build_unified_errors"))
         gl.addWidget(self._build_unified_errors)
 
+        self._build_auto_rerun = QCheckBox(tr("pref.build.auto_rerun",
+                                              default="Riesegui automaticamente LaTeX se servono più passaggi"))
+        self._build_auto_rerun.setToolTip(tr("tooltip.pref_build_auto_rerun",
+            default="Per i motori a passaggio singolo (pdflatex, xelatex, "
+                    "lualatex): se il log segnala riferimenti da aggiornare, "
+                    "la compilazione viene ripetuta fino a 3 volte."))
+        gl.addWidget(self._build_auto_rerun)
+
         self._build_output_limit = QSpinBox()
         self._build_output_limit.setRange(100, 100000)
         self._build_output_limit.setValue(10000)
@@ -531,6 +546,7 @@ class PreferencesDialog(QDialog):
             "build/panel_always": self._build_panel_always,
             "build/trigger_on_save": self._build_trigger_save,
             "build/unified_errors": self._build_unified_errors,
+            "build/auto_rerun": self._build_auto_rerun,
         }
 
         # ── Terminale ─────────────────────────────────────────────────────────
@@ -804,6 +820,7 @@ class PreferencesDialog(QDialog):
 
         # Preview
         self._preview_sync.setChecked(s.get("preview/sync_cursor", True))
+        self._preview_sync_reverse.setChecked(s.get("preview/sync_reverse", True))
         self._preview_delay.setValue(s.get("preview/delay_ms", 500))
         self._preview_mermaid.setChecked(s.get("preview/mermaid", True))
         self._preview_external_viewer.setText(
@@ -817,6 +834,7 @@ class PreferencesDialog(QDialog):
         self._build_panel_always.setChecked(s.get("build/panel_always", False))
         self._build_trigger_save.setChecked(s.get("build/trigger_on_save", False))
         self._build_unified_errors.setChecked(s.get("build/unified_errors", True))
+        self._build_auto_rerun.setChecked(s.get("build/auto_rerun", True))
         self._build_output_limit.setValue(s.get("build/output_max_lines", 10000))
         self._build_timeout.setValue(s.get("build/timeout_seconds", 300))
         saved_term_cmd = s.get("build/terminal_cmd", "")
@@ -966,6 +984,7 @@ class PreferencesDialog(QDialog):
 
         # Preview
         s.set("preview/sync_cursor", self._preview_sync.isChecked())
+        s.set("preview/sync_reverse", self._preview_sync_reverse.isChecked())
         s.set("preview/delay_ms",    self._preview_delay.value())
         s.set("preview/mermaid",     self._preview_mermaid.isChecked())
         s.set(

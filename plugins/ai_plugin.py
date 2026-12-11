@@ -55,7 +55,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.lazy_import import LazyModule
-from core.qt_thread import SafeQThread
+from core.qt_thread import SafeQThread, safe_thread_target
 from i18n.i18n import tr
 from plugins.base_plugin import BasePlugin
 
@@ -1162,7 +1162,7 @@ class _SettingsDialog(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("AI Assistant — Configurazione")
+        self.setWindowTitle(tr("plugin.ai.config_title"))
         self.setMinimumWidth(520)
         from config.settings import Settings
         self._s = Settings.instance()
@@ -1173,10 +1173,7 @@ class _SettingsDialog(QDialog):
         layout = QVBoxLayout(self)
 
         note = QLabel(
-            "<b>Anthropic API vs Claude Pro:</b> l'abbonamento <i>Claude.ai Pro</i> dà accesso "
-            "alla chat web (claude.ai). Le API richiedono credito separato acquistabile su "
-            "<a href='https://console.anthropic.com'>console.anthropic.com</a>. "
-            "Sono due prodotti distinti con fatturazione separata."
+            tr("plugin.ai.anthropic_vs_pro")
         )
         note.setWordWrap(True)
         note.setOpenExternalLinks(True)
@@ -1219,13 +1216,13 @@ class _SettingsDialog(QDialog):
                 row_layout = QHBoxLayout(row_widget)
                 row_layout.setContentsMargins(0, 0, 0, 0)
 
-                btn_oauth = QPushButton("🔐 Accedi con JetBrains")
+                btn_oauth = QPushButton(tr("plugin.ai.login_jetbrains"))
                 btn_oauth.setMinimumHeight(28)
-                btn_oauth.setToolTip("Avvia il flusso OAuth nel browser (richiede client_id registrato con JetBrains)")
+                btn_oauth.setToolTip(tr("plugin.ai.tooltip_oauth_start"))
                 btn_oauth.clicked.connect(lambda _, p=pid: self._start_oauth_login(p))
                 row_layout.addWidget(btn_oauth, 1)
 
-                btn_disc = QPushButton("Disconnetti")
+                btn_disc = QPushButton(tr("plugin.ai.disconnect_btn"))
                 btn_disc.setMinimumHeight(28)
                 btn_disc.setFixedWidth(90)
                 btn_disc.setStyleSheet("color:#f44747;")
@@ -1242,15 +1239,14 @@ class _SettingsDialog(QDialog):
                 token_row = QWidget()
                 token_layout = QHBoxLayout(token_row)
                 token_layout.setContentsMargins(0, 0, 0, 0)
-                token_lbl = QLabel("Bearer token:")
+                token_lbl = QLabel(tr("plugin.ai.bearer_token_label"))
                 token_lbl.setStyleSheet("color:#858585; font-size:10px;")
                 token_edit = QLineEdit()
                 token_edit.setEchoMode(QLineEdit.EchoMode.Password)
-                token_edit.setPlaceholderText("Incolla il token Bearer dalle richieste AI del tuo IDE JetBrains")
+                token_edit.setPlaceholderText(tr("plugin.ai.bearer_placeholder"))
                 token_edit.setStyleSheet("font-size:10px;")
                 token_edit.setToolTip(
-                    "Alternativa all'OAuth: copia il Bearer token dall'header Authorization\n"
-                    "che il tuo IDE JetBrains (PyCharm/IntelliJ) invia a api.grazie.ai"
+                    tr("plugin.ai.tooltip_bearer")
                 )
                 btn_tok_show = QPushButton("👁")
                 btn_tok_show.setFixedWidth(24)
@@ -1314,7 +1310,7 @@ class _SettingsDialog(QDialog):
 
         # Max token default
         tok_row = QHBoxLayout()
-        tok_row.addWidget(QLabel("Max token risposta:"))
+        tok_row.addWidget(QLabel(tr("plugin.ai.max_tokens_label")))
         self._max_tok = QSpinBox()
         # Nessun tetto client-side realistico: il vero limite lo impone il
         # provider (es. Anthropic consente output molto elevati con alcuni
@@ -1347,7 +1343,7 @@ class _SettingsDialog(QDialog):
             for pid, edit in self._key_edits.items():
                 set_secret(_settings_key(pid), edit.text().strip())
         except SecretStorageUnavailable as exc:
-            QMessageBox.warning(self, "AI Assistant", str(exc))
+            QMessageBox.warning(self, tr("plugin.ai.title"), str(exc))
             return
         self._s.set("ai/max_tokens", self._max_tok.value())
         self.accept()
@@ -1359,15 +1355,15 @@ class _SettingsDialog(QDialog):
             token = get_secret(f"ai/{pid}_token")
             disc_btn = self._oauth_disconnect.get(pid)
             if token:
-                status_lbl.setText("✅ Autenticato")
+                status_lbl.setText(tr("plugin.ai.authenticated"))
                 status_lbl.setStyleSheet("color:#2ea043; font-size:10px;")
-                self._oauth_buttons[pid].setText("🔐 Riautentica")
+                self._oauth_buttons[pid].setText(tr("plugin.ai.reauthenticate"))
                 if disc_btn:
                     disc_btn.show()
             else:
-                status_lbl.setText("❌ Non autenticato")
+                status_lbl.setText(tr("plugin.ai.not_authenticated"))
                 status_lbl.setStyleSheet("color:#f44747; font-size:10px;")
-                self._oauth_buttons[pid].setText("🔐 Accedi con JetBrains")
+                self._oauth_buttons[pid].setText(tr("plugin.ai.login_jetbrains"))
                 if disc_btn:
                     disc_btn.hide()
 
@@ -1381,13 +1377,13 @@ class _SettingsDialog(QDialog):
         oauth_config = provider_info.get("oauth_config", {})
 
         if not oauth_config:
-            QMessageBox.warning(self, "Errore", "Configurazione OAuth non trovata per JetBrains AI")
+            QMessageBox.warning(self, tr("plugin.ai.error_title"), tr("plugin.ai.oauth_config_missing"))
             return
 
         # Aggiorna UI
         self._oauth_buttons[provider_id].setEnabled(False)
-        self._oauth_buttons[provider_id].setText("🔄 Autenticazione in corso...")
-        self._oauth_status[provider_id].setText("🔄 Apertura browser...")
+        self._oauth_buttons[provider_id].setText(tr("plugin.ai.auth_in_progress"))
+        self._oauth_status[provider_id].setText(tr("plugin.ai.opening_browser"))
         self._oauth_status[provider_id].setStyleSheet("color:#ffcc00; font-size:10px;")
 
         # Crea e configura l'handler OAuth
@@ -1401,17 +1397,16 @@ class _SettingsDialog(QDialog):
     def _on_oauth_success(self, access_token: str) -> None:
         """Gestisce il successo dell'autenticazione OAuth"""
         # Aggiorna UI
-        self._oauth_status["jetbrains"].setText("✅ Autenticazione completata!")
+        self._oauth_status["jetbrains"].setText(tr("plugin.ai.auth_completed_bang"))
         self._oauth_status["jetbrains"].setStyleSheet("color:#2ea043; font-size:10px;")
-        self._oauth_buttons["jetbrains"].setText("🔐 Riautentica")
+        self._oauth_buttons["jetbrains"].setText(tr("plugin.ai.reauthenticate"))
         self._oauth_buttons["jetbrains"].setEnabled(True)
 
         # Mostra messaggio di successo
         QMessageBox.information(
             self,
-            "Autenticazione completata",
-            "Autenticazione JetBrains AI completata con successo!\n"
-            "Ora puoi utilizzare JetBrains AI nel pannello chat."
+            tr("plugin.ai.auth_completed_title"),
+            tr("plugin.ai.auth_completed_body")
         )
 
         # Pulisce l'handler
@@ -1420,15 +1415,15 @@ class _SettingsDialog(QDialog):
     def _on_oauth_error(self, error_message: str) -> None:
         """Gestisce gli errori di autenticazione OAuth"""
         # Ripristina UI
-        self._oauth_status["jetbrains"].setText("❌ Errore di autenticazione")
+        self._oauth_status["jetbrains"].setText(tr("plugin.ai.auth_error_status"))
         self._oauth_status["jetbrains"].setStyleSheet("color:#f44747; font-size:10px;")
-        self._oauth_buttons["jetbrains"].setText("🔐 Accedi con JetBrains")
+        self._oauth_buttons["jetbrains"].setText(tr("plugin.ai.login_jetbrains"))
         self._oauth_buttons["jetbrains"].setEnabled(True)
 
         # Mostra messaggio di errore
         QMessageBox.warning(
             self,
-            "Errore di autenticazione",
+            tr("plugin.ai.auth_error_title"),
             f"Errore durante l'autenticazione JetBrains AI:\n\n{error_message}"
         )
 
@@ -1442,7 +1437,7 @@ class _SettingsDialog(QDialog):
             delete_secret(f"ai/{provider_id}_token")
             delete_secret(f"ai/{provider_id}_refresh_token")
         except Exception as exc:
-            QMessageBox.warning(self, "AI Assistant", str(exc))
+            QMessageBox.warning(self, tr("plugin.ai.title"), str(exc))
             return
         self._s.set(f"ai/{provider_id}_token_expires", "")
         self._update_oauth_status()
@@ -1524,16 +1519,16 @@ class _AIPanel(QWidget):
         self._model_combo.currentTextChanged.connect(self._on_model_changed)
         self._btn_refresh_models = QPushButton("↻")
         self._btn_refresh_models.setFixedWidth(26)
-        self._btn_refresh_models.setToolTip("Ricarica la lista modelli disponibili")
+        self._btn_refresh_models.setToolTip(tr("plugin.ai.refresh_models_tooltip"))
         self._btn_refresh_models.clicked.connect(self._manual_refresh_models)
         self._btn_refresh_models.setVisible(False)
         btn_settings = QPushButton("⚙")
         btn_settings.setFixedWidth(28)
         btn_settings.setToolTip(tr("tooltip.ai_settings"))
         btn_settings.clicked.connect(self._open_settings)
-        top.addWidget(QLabel("Provider:"))
+        top.addWidget(QLabel(tr("plugin.ai.provider_label")))
         top.addWidget(self._provider_combo, 1)
-        top.addWidget(QLabel("Modello:"))
+        top.addWidget(QLabel(tr("plugin.ai.model_label")))
         top.addWidget(self._model_combo, 1)
         top.addWidget(self._btn_refresh_models)
         top.addWidget(btn_settings)
@@ -1541,10 +1536,10 @@ class _AIPanel(QWidget):
 
         # ── Opzioni avanzate (Extended Thinking, Inline edit, costo) ─────────
         adv = QHBoxLayout()
-        self._chk_thinking = QCheckBox("Extended Thinking")
+        self._chk_thinking = QCheckBox(tr("plugin.ai.extended_thinking"))
         self._chk_thinking.setToolTip(tr("tooltip.ai_thinking"))
         self._chk_thinking.setVisible(False)
-        self._chk_inline = QCheckBox("✏ Inline edit")
+        self._chk_inline = QCheckBox(tr("plugin.ai.inline_edit_toggle"))
         self._chk_inline.setToolTip(tr("tooltip.ai_inline"))
         self._chk_inline.toggled.connect(self._on_inline_toggled)
         self._lbl_cost = QLabel("")
@@ -1557,7 +1552,7 @@ class _AIPanel(QWidget):
         layout.addLayout(adv)
 
         # ── System prompt (collassabile) ──────────────────────────────────────
-        self._btn_sys = QPushButton("▶ System prompt")
+        self._btn_sys = QPushButton(tr("plugin.ai.system_prompt_btn"))
         self._btn_sys.setCheckable(True)
         self._btn_sys.setFixedHeight(22)
         self._btn_sys.setToolTip(tr("tooltip.ai_system"))
@@ -1565,7 +1560,7 @@ class _AIPanel(QWidget):
         layout.addWidget(self._btn_sys)
         self._system_edit = QPlainTextEdit()
         self._system_edit.setMaximumHeight(70)
-        self._system_edit.setPlaceholderText("Prompt di sistema (opzionale) — es. 'Rispondi sempre in italiano'")
+        self._system_edit.setPlaceholderText(tr("plugin.ai.system_prompt_placeholder"))
         self._system_edit.setStyleSheet("background:#252526; color:#d4d4d4; border:1px solid #3c3c3c; font-size:10px;")
         self._system_edit.hide()
         layout.addWidget(self._system_edit)
@@ -1625,7 +1620,7 @@ class _AIPanel(QWidget):
         think_layout.setContentsMargins(0, 0, 0, 0)
         think_layout.setSpacing(0)
 
-        self._think_btn = QPushButton("▶ Pensieri")
+        self._think_btn = QPushButton(tr("plugin.ai.thoughts_btn_open"))
         self._think_btn.setCheckable(True)
         self._think_btn.setFixedHeight(22)
         self._think_btn.setStyleSheet(
@@ -1659,7 +1654,7 @@ class _AIPanel(QWidget):
         # splitter della chat (stretch=1) che dovrebbe invece espandersi.
         self._input.setMaximumHeight(90)
         self._input.setFont(QFont("Monospace", 10))
-        self._input.setPlaceholderText("Scrivi un messaggio…  (/explain /fix /refactor /file)  Ctrl+Enter per inviare, Ctrl+L per nuova riga")
+        self._input.setPlaceholderText(tr("plugin.ai.input_placeholder"))
         self._input.setStyleSheet("background:#252526; color:#d4d4d4; border:1px solid #3c3c3c;")
         self._input.setToolTip(tr("tooltip.ai_input"))
         self._input.installEventFilter(self)
@@ -1667,10 +1662,10 @@ class _AIPanel(QWidget):
         input_layout.addWidget(self._input, stretch=1)
 
         btn_row = QHBoxLayout()
-        self._btn_ctx = QPushButton("+ Contesto")
+        self._btn_ctx = QPushButton(tr("plugin.ai.add_context"))
         self._btn_ctx.setToolTip(tr("tooltip.ai_add_context"))
         self._btn_ctx.clicked.connect(self._add_context)
-        self._btn_attach = QPushButton("📎 Allega file")
+        self._btn_attach = QPushButton(tr("plugin.ai.attach_file_btn"))
         self._btn_attach.setToolTip(tr("tooltip.ai_attach_file",
             default="Seleziona uno o più file dal disco: il tipo viene riconosciuto automaticamente.\n"
                     "Testo/codice → aggiunto come contesto nel campo di input.\n"
@@ -1681,18 +1676,18 @@ class _AIPanel(QWidget):
         self._lbl_pending_images.setStyleSheet("color:#858585; font-size:10px;")
         self._btn_clear_images = QPushButton("✕")
         self._btn_clear_images.setFixedWidth(20)
-        self._btn_clear_images.setToolTip("Rimuove le immagini in coda")
+        self._btn_clear_images.setToolTip(tr("plugin.ai.tooltip_remove_images"))
         self._btn_clear_images.clicked.connect(self._clear_pending_images)
         self._btn_clear_images.hide()
-        self._btn_apply = QPushButton("⬇ Al file")
+        self._btn_apply = QPushButton(tr("plugin.ai.to_file_btn"))
         self._btn_apply.setToolTip(tr("tooltip.ai_apply"))
         self._btn_apply.clicked.connect(self._apply_to_file)
         self._btn_apply.setEnabled(False)
-        self._btn_diff = QPushButton("↔ Diff")
+        self._btn_diff = QPushButton(tr("plugin.ai.diff_btn"))
         self._btn_diff.setToolTip(tr("tooltip.ai_diff", default="Mostra le modifiche prima di applicarle al file"))
         self._btn_diff.clicked.connect(self._show_diff)
         self._btn_diff.setEnabled(False)
-        self._btn_new_tab = QPushButton("📄 Nuovo tab")
+        self._btn_new_tab = QPushButton(tr("plugin.ai.new_tab_btn"))
         self._btn_new_tab.setToolTip(tr("tooltip.ai_new_tab"))
         self._btn_new_tab.clicked.connect(self._open_in_new_tab)
         self._btn_new_tab.setEnabled(False)
@@ -1702,14 +1697,14 @@ class _AIPanel(QWidget):
             default="Copia l'ultima risposta Markdown negli appunti"))
         self._btn_copy.clicked.connect(self._copy_last_response)
         self._btn_copy.setEnabled(False)
-        self._btn_regenerate = QPushButton("↻ Rigenera")
+        self._btn_regenerate = QPushButton(tr("plugin.ai.regenerate_btn"))
         self._btn_regenerate.setToolTip(tr("tooltip.ai_regenerate", default="Rigenera l'ultima risposta"))
         self._btn_regenerate.clicked.connect(self._regenerate)
         self._btn_regenerate.setEnabled(False)
-        self._btn_clear = QPushButton("Pulisci chat")
+        self._btn_clear = QPushButton(tr("plugin.ai.clear_chat"))
         self._btn_clear.setToolTip(tr("tooltip.ai_clear"))
         self._btn_clear.clicked.connect(self._clear)
-        self._btn_send = QPushButton("▶ Invia")
+        self._btn_send = QPushButton(tr("plugin.ai.send_btn"))
         self._btn_send.setToolTip(tr("tooltip.ai_send"))
         self._btn_send.clicked.connect(self._on_send_btn)
         self._lbl_tokens = QLabel("")
@@ -1850,7 +1845,7 @@ class _AIPanel(QWidget):
         def _run_all():
             threads = []
             for fn in [_fetch_anthropic, _fetch_openai, _fetch_gemini, _fetch_deepseek]:
-                t = threading.Thread(target=fn, daemon=True)
+                t = threading.Thread(target=safe_thread_target(fn), daemon=True)
                 t.start()
                 threads.append(t)
             for t in threads:
@@ -1860,7 +1855,7 @@ class _AIPanel(QWidget):
             # sul thread GUI.
             self._models_prefetched.emit()
 
-        threading.Thread(target=_run_all, daemon=True).start()
+        threading.Thread(target=safe_thread_target(_run_all), daemon=True).start()
 
     def _on_models_prefetched(self) -> None:
         # Re-popola il combo del modello del provider attivo con i dati freschi
@@ -1937,7 +1932,7 @@ class _AIPanel(QWidget):
             except Exception:
                 self._ollama_ready.emit(None)
 
-        threading.Thread(target=_fetch, daemon=True).start()
+        threading.Thread(target=safe_thread_target(_fetch), daemon=True).start()
 
     def _set_ollama_models(self, models: list[str] | None) -> None:
         """Popola il combo modelli con i modelli Ollama installati (chiamato nel thread principale)."""
@@ -1993,7 +1988,7 @@ class _AIPanel(QWidget):
             except Exception:
                 self._anthropic_ready.emit(None)
 
-        threading.Thread(target=_fetch, daemon=True).start()
+        threading.Thread(target=safe_thread_target(_fetch), daemon=True).start()
 
     def _set_anthropic_models(self, models: list[str] | None) -> None:
         """Popola il combo con i modelli Anthropic effettivamente disponibili."""
@@ -2049,7 +2044,7 @@ class _AIPanel(QWidget):
             except Exception:
                 self._openai_ready.emit(None)
 
-        threading.Thread(target=_fetch, daemon=True).start()
+        threading.Thread(target=safe_thread_target(_fetch), daemon=True).start()
 
     def _set_openai_models(self, models) -> None:
         """Popola il combo con i modelli OpenAI effettivamente disponibili."""
@@ -2100,7 +2095,7 @@ class _AIPanel(QWidget):
             except Exception:
                 self._gemini_ready.emit(None)
 
-        threading.Thread(target=_fetch, daemon=True).start()
+        threading.Thread(target=safe_thread_target(_fetch), daemon=True).start()
 
     def _set_gemini_models(self, models) -> None:
         """Popola il combo con i modelli Gemini effettivamente disponibili."""
@@ -2151,7 +2146,7 @@ class _AIPanel(QWidget):
             except Exception:
                 self._deepseek_ready.emit(None)
 
-        threading.Thread(target=_fetch, daemon=True).start()
+        threading.Thread(target=safe_thread_target(_fetch), daemon=True).start()
 
     def _set_deepseek_models(self, models) -> None:
         """Popola il combo con i modelli DeepSeek effettivamente disponibili."""
@@ -2187,7 +2182,7 @@ class _AIPanel(QWidget):
             except Exception:
                 self._llamacpp_ready.emit(None)
 
-        threading.Thread(target=_fetch, daemon=True).start()
+        threading.Thread(target=safe_thread_target(_fetch), daemon=True).start()
 
     def _set_llamacpp_models(self, models: list[str] | None) -> None:
         """Popola il combo con i modelli LlamaCPP disponibili (chiamato nel thread principale)."""
@@ -2281,7 +2276,7 @@ class _AIPanel(QWidget):
         (PNG/JPEG/GIF/WEBP) vengono messe in coda per l'invio come vision,
         tutto il resto viene trattato come testo/codice e inserito nell'input."""
         dialog_title = tr("dialog.ai_attach_file", default="Allega file")
-        paths, _ = QFileDialog.getOpenFileNames(self, dialog_title, "", "Tutti i file (*)")
+        paths, _ = QFileDialog.getOpenFileNames(self, dialog_title, "", tr("compare.all_files_filter"))
         if not paths:
             return
         any_image = False
@@ -2363,7 +2358,7 @@ class _AIPanel(QWidget):
             self._btn_clear_images.hide()
         else:
             names = ", ".join(img["name"] for img in self._pending_images)
-            self._lbl_pending_images.setText(f"🖼 {n} in coda")
+            self._lbl_pending_images.setText(tr("plugin.ai.images_queued", n=n))
             self._lbl_pending_images.setToolTip(names)
             self._btn_clear_images.show()
 
@@ -2429,7 +2424,7 @@ class _AIPanel(QWidget):
         original = editor.text()
         modified = _extract_code_block(self._last_text)
         if original == modified:
-            QMessageBox.information(self, "Diff", "Nessuna modifica rilevata.")
+            QMessageBox.information(self, "Diff", tr("plugin.ai.no_changes_detected"))
             return
 
         from plugins.compare_plugin import ComparePlugin
@@ -2537,8 +2532,7 @@ class _AIPanel(QWidget):
 
         if self._pending_images and pid not in _VISION_PROVIDERS:
             self._append_msg("system",
-                f"⚠ Le immagini in coda non sono supportate dal provider '{name}' "
-                "(solo Anthropic e Google Gemini). Cambia provider o rimuovile con «✕» prima di inviare.",
+                tr("plugin.ai.images_unsupported", name=name),
                 "#ffcc00")
             return
 
@@ -2575,14 +2569,14 @@ class _AIPanel(QWidget):
         # fine risposta forniscono comunque il dato esatto via speed_ready.
         self._local_model    = pid in ("ollama", "llamacpp")
         self._elapsed_timer.start(1000)
-        self._btn_send.setText("⏹ Ferma")
+        self._btn_send.setText(tr("plugin.ai.stop_btn"))
         self._streaming_block = False
         self._think_box.clear()
         self._think_box.hide()
         self._think_widget.hide()
         self._splitter.setSizes([sum(self._splitter.sizes()), 0])
         self._status.setToolTip("")
-        self._status.setText(f"⟳ {model} sta elaborando… (0s)")
+        self._status.setText(tr("plugin.ai.processing", model=model, elapsed=0))
         self._btn_copy.setEnabled(False)
 
         self._worker = _AIWorker(pid, model, key_to_use, list(self._history),
@@ -2664,7 +2658,7 @@ class _AIPanel(QWidget):
         self._streaming_block = False
         self._rebuild_chat()
         self._elapsed_timer.stop()
-        self._btn_send.setText("▶ Invia")
+        self._btn_send.setText(tr("plugin.ai.send_btn"))
         self._btn_apply.setEnabled(True)
         self._btn_diff.setEnabled(True)
         self._btn_new_tab.setEnabled(True)
@@ -2687,7 +2681,7 @@ class _AIPanel(QWidget):
         self._flush_stream()
         self._append_msg("system", f"\u274c Errore: {msg}")
         self._elapsed_timer.stop()
-        self._btn_send.setText("\u25b6 Invia")
+        self._btn_send.setText(tr("plugin.ai.send_btn"))
         self._btn_regenerate.setEnabled(True)
         self._status.setText("")
         self._streaming_block = False
@@ -2723,8 +2717,8 @@ class _AIPanel(QWidget):
             self._worker = None
         self._flush_stream()
         self._elapsed_timer.stop()
-        self._btn_send.setText("▶ Invia")
-        self._status.setText("⏹ Generazione interrotta")
+        self._btn_send.setText(tr("plugin.ai.send_btn"))
+        self._status.setText(tr("plugin.ai.generation_stopped"))
         self._streaming_block = False
         self._btn_copy.setEnabled(bool(self._last_assistant_response()))
 
@@ -2759,10 +2753,10 @@ class _AIPanel(QWidget):
             self._status.setText(f"💭 {model} sta ragionando… ({elapsed}s)"
                                  f"{self._live_speed_suffix(self._think_start, self._think_chars)}")
         elif self._has_streaming:
-            self._status.setText(f"⟳ {model} sta generando… ({elapsed}s)"
-                                 f"{self._live_speed_suffix(self._gen_start, self._gen_chars)}")
+            self._status.setText(tr("plugin.ai.generating", model=model, elapsed=elapsed)
+                                 + f"{self._live_speed_suffix(self._gen_start, self._gen_chars)}")
         else:
-            self._status.setText(f"⟳ {model} sta elaborando… ({elapsed}s)")
+            self._status.setText(tr("plugin.ai.processing", model=model, elapsed=elapsed))
 
     def _live_speed_suffix(self, start: float, chars: int) -> str:
         """Stima live dei tok/s per i modelli locali, da mostrare durante le fasi
@@ -2838,7 +2832,7 @@ class _AIPanel(QWidget):
         self._think_box.show()
         self._think_btn.blockSignals(True)
         self._think_btn.setChecked(True)
-        self._think_btn.setText("▼ Pensieri")
+        self._think_btn.setText(tr("plugin.ai.thoughts_btn_close"))
         self._think_btn.blockSignals(False)
         # Usa l'altezza effettiva dello splitter (più affidabile della somma dei
         # sizes correnti, che subito dopo show() può essere ancora [tutto, 0]).
@@ -2855,7 +2849,7 @@ class _AIPanel(QWidget):
         self._think_box.hide()
         self._think_btn.blockSignals(True)
         self._think_btn.setChecked(False)
-        self._think_btn.setText("▶ Pensieri")
+        self._think_btn.setText(tr("plugin.ai.thoughts_btn_open"))
         self._think_btn.blockSignals(False)
         # Pane ridotto all'altezza del solo pulsante; tutto il resto alla chat.
         sizes = self._splitter.sizes()
@@ -2914,7 +2908,7 @@ class _AIPanel(QWidget):
         self._history.clear()
         self._chat_view.clear()
         self._elapsed_timer.stop()
-        self._btn_send.setText("▶ Invia")
+        self._btn_send.setText(tr("plugin.ai.send_btn"))
         self._status.setText("")
         self._streaming_block = False
         self._btn_apply.setEnabled(False)
@@ -2922,7 +2916,7 @@ class _AIPanel(QWidget):
         self._btn_copy.setEnabled(False)
         self._think_btn.blockSignals(True)
         self._think_btn.setChecked(False)
-        self._think_btn.setText("▶ Pensieri")
+        self._think_btn.setText(tr("plugin.ai.thoughts_btn_open"))
         self._think_btn.blockSignals(False)
         self._think_box.hide()
         self._think_box.clear()
@@ -2952,7 +2946,7 @@ class _AIPanel(QWidget):
 
     def _on_inline_toggled(self, checked: bool) -> None:
         if checked:
-            self._status.setText("⚡ Inline edit attivo — la risposta sovrascriverà l'editor")
+            self._status.setText(tr("plugin.ai.inline_edit_active"))
         else:
             self._status.setText("")
             self._inline_selection = None

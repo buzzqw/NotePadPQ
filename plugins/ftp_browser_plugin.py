@@ -173,7 +173,7 @@ class _ProfileDialog(QDialog):
         self._smb_share = QLineEdit(getattr(self._profile, "smb_share", ""))
         self._smb_share.setPlaceholderText(tr("plugin.ftp_browser.smb_share_placeholder"))
         self._allow_insecure_ftp = QCheckBox(
-            "Allow insecure FTP (credentials and files are unencrypted)")
+            tr("plugin.ftp_browser.allow_insecure"))
         self._allow_insecure_ftp.setChecked(
             bool(getattr(self._profile, "allow_insecure_ftp", False)))
 
@@ -664,12 +664,11 @@ class _FtpPanel(QWidget):
             if not getattr(profile, "allow_insecure_ftp", False):
                 QMessageBox.warning(
                     self, "FTP/SFTP/SMB",
-                    "Plain FTP is disabled because it exposes credentials and files. "
-                    "Edit this profile and explicitly allow insecure FTP to continue.")
+                    tr("plugin.ftp_browser.plain_ftp_disabled"))
                 return
             if QMessageBox.warning(
                     self, "FTP/SFTP/SMB",
-                    "Plain FTP sends credentials and files without encryption. Continue?",
+                    tr("plugin.ftp_browser.plain_ftp_confirm"),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                     QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
                 return

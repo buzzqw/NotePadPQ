@@ -538,13 +538,18 @@ class SpyllsBackend(SpellBackend):
         from spylls.hunspell import Dictionary
 
         self._dictionary = Dictionary.from_files(str(prefix))
+        # Come HunspellBinaryBackend: dictionary/suggest non sono garantiti
+        # thread-safe e sono chiamati da worker (unknown) e GUI (candidates).
+        self._lock = threading.Lock()
 
     def unknown(self, words: Iterable[str]) -> set[str]:
-        return {word for word in words if word and not self._dictionary.lookup(word)}
+        with self._lock:
+            return {word for word in words if word and not self._dictionary.lookup(word)}
 
     def candidates(self, word: str) -> set[str]:
         try:
-            return set(self._dictionary.suggest(word))
+            with self._lock:
+                return set(self._dictionary.suggest(word))
         except Exception:
             return set()
 
@@ -558,21 +563,25 @@ class PyspellcheckerBackend(SpellBackend):
         from spellchecker import SpellChecker
 
         self._checker = SpellChecker(language=lang)
+        self._lock = threading.Lock()
 
     def unknown(self, words: Iterable[str]) -> set[str]:
         requested = [word for word in words if word]
         if not requested:
             return set()
-        # pyspellchecker restituisce le parole in minuscolo: si conserva la
-        # grafia originale per far combaciare gli offset dell'editor.
-        misspelled = self._checker.unknown({word.lower() for word in requested})
+        with self._lock:
+            # pyspellchecker restituisce le parole in minuscolo: si conserva la
+            # grafia originale per far combaciare gli offset dell'editor.
+            misspelled = self._checker.unknown({word.lower() for word in requested})
         return {word for word in requested if word.lower() in misspelled}
 
     def candidates(self, word: str) -> set[str]:
-        return set(self._checker.candidates(word) or set())
+        with self._lock:
+            return set(self._checker.candidates(word) or set())
 
 
 _CHECKERS: dict[str, SpellBackend] = {}
+_CHECKERS_LOCK = threading.Lock()
 
 
 def get_spell_checker(lang: str) -> SpellBackend:
@@ -581,7 +590,17 @@ def get_spell_checker(lang: str) -> SpellBackend:
     checker = _CHECKERS.get(key)
     if checker is not None:
         return checker
+    # Creazione-costosa (Dictionary.from_files) sotto lock: due thread
+    # (worker spellcheck + GUI) non devono costruirla due volte.
+    with _CHECKERS_LOCK:
+        checker = _CHECKERS.get(key)
+        if checker is not None:
+            return checker
+        return _create_spell_checker(key)
 
+
+def _create_spell_checker(key: str) -> SpellBackend:
+    checker = None
     prefix = _dictionary_prefix(key)
     executable = shutil.which("hunspell")
     if prefix is not None and executable:

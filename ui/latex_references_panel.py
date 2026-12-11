@@ -34,6 +34,9 @@ from core.qt_thread import SafeQThread
 _MAX_REFERENCE_ITEMS = 5_000
 _MAX_RESIZE_ITEMS = 2_000
 
+# Worker di analisi parcheggiati a model chiuso (vedi LatexReferencesModel.close)
+_ORPHANED_ANALYSIS_WORKERS: set = set()
+
 
 class _AnalysisWorker(SafeQThread):
     completed = pyqtSignal(int, object)
@@ -200,11 +203,23 @@ class LatexReferencesModel(QObject):
             self.scan_failed.emit(message)
 
     def close(self) -> None:
-        """Cancel and wait briefly for a running scan."""
+        """Cancel a running scan without blocking the caller indefinitely."""
         self.cancel()
         for worker in tuple(self._old_workers):
-            if worker.isRunning():
-                worker.wait()
+            if not worker.isRunning():
+                continue
+            try:
+                worker.completed.disconnect(self._on_completed)
+                worker.failed.disconnect(self._on_failed)
+            except (TypeError, RuntimeError):
+                pass
+            if worker.wait(2000):
+                continue
+            # Ancora in esecuzione: parcheggialo nel set globale finché
+            # non termina (niente "destroyed while running", niente freeze).
+            _ORPHANED_ANALYSIS_WORKERS.add(worker)
+            worker.finished.connect(
+                lambda w=worker: _ORPHANED_ANALYSIS_WORKERS.discard(w))
         self._old_workers.clear()
 
 

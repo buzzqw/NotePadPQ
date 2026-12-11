@@ -201,6 +201,17 @@ class LaTeXLexer(QsciLexerCustom):
                 del self._state_cache[key]
             del order[idx:]
 
+    def _should_cache_state(self, pos: int) -> bool:
+        """True se non esiste già un checkpoint entro _CHECKPOINT_SPACING.
+
+        Il percorso nativo applica già questa spaziatura; quello Python
+        cachava a ogni newline (una voce/riga senza cap)."""
+        order = self._state_cache_order
+        if not order:
+            return True
+        idx = bisect.bisect_right(order, pos) - 1
+        return idx < 0 or pos - order[idx] >= _CHECKPOINT_SPACING
+
     def _cache_state(self, pos: int, mode: str, envs: tuple) -> None:
         if pos not in self._state_cache:
             # Le scansioni del lexer avanzano sempre in avanti: usare insort
@@ -395,7 +406,7 @@ class LaTeXLexer(QsciLexerCustom):
         while i < offset:
             if text_b[i] == _B_NEWLINE:
                 i += 1
-                if cache_states:
+                if cache_states and self._should_cache_state(i):
                     self._cache_state(i, mode, tuple(envs))
                 continue
             if text_b[i] == _B_PERCENT and mode != 'verbatim' and not self._is_escaped(text_b, i):
@@ -537,7 +548,7 @@ class LaTeXLexer(QsciLexerCustom):
         while pos < end:
             b = text_b[pos]
             if b == _B_NEWLINE:
-                if cache_states:
+                if cache_states and self._should_cache_state(pos + 1):
                     self._cache_state(pos + 1, mode, tuple(envs))
                 pos += 1
                 last_cmd = ''

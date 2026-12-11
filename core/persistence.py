@@ -96,11 +96,13 @@ def atomic_write_text(path: Path, text: str, *, encoding: str = "utf-8",
     keeping peak memory close to the size of the text itself.
     """
     path = _write_destination(path)
+    # Crea l'encoder PRIMA del file temporaneo: con un nome codec invalido
+    # LookupError arrivava dopo il mkstemp e il fd non veniva mai chiuso.
+    encode_errors = errors or "strict"
+    encoder = codecs.getincrementalencoder(encoding)(errors=encode_errors)
     temporary: Path | None = None
     fd, temporary = _atomic_temp_path(path)
     try:
-        encode_errors = errors or "strict"
-        encoder = codecs.getincrementalencoder(encoding)(errors=encode_errors)
         written = len(prefix)
         with os.fdopen(fd, "wb") as output:
             if prefix:

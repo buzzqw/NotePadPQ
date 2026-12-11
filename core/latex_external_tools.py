@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import signal
 import subprocess
 import threading
 import time
@@ -171,20 +172,34 @@ class _PipeReader(threading.Thread):
             return
 
 
-def _stop_process(process) -> None:
+def _signal_group(process, sig) -> None:
+    """Segnala l'intero process group; fallback al processo diretto."""
     try:
-        process.terminate()
+        if hasattr(os, "killpg"):
+            os.killpg(os.getpgid(process.pid), sig)
+            return
     except Exception:
         pass
+    try:
+        if sig == signal.SIGTERM:
+            process.terminate()
+        else:
+            process.kill()
+    except Exception:
+        pass
+
+
+def _stop_process(process) -> None:
+    # Termina anche gli eventuali figli (compilatori/tool avviati dal
+    # processo diretto): senza process group i nipoti ereditano le pipe e
+    # i reader restano bloccati in read() anche dopo la fine del padre.
+    _signal_group(process, signal.SIGTERM)
     try:
         process.wait(timeout=_TERMINATE_TIMEOUT)
         return
     except Exception:
         pass
-    try:
-        process.kill()
-    except Exception:
-        pass
+    _signal_group(process, signal.SIGKILL)
     try:
         process.wait(timeout=_TERMINATE_TIMEOUT)
     except Exception:
@@ -229,6 +244,7 @@ def run_external_command(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             shell=False,
+            start_new_session=True,
         )
     except Exception as exc:
         return ExternalCommandResult(command, None, "", "", error=str(exc))
@@ -265,14 +281,29 @@ def run_external_command(
             cancelled = True
             _stop_process(process)
             break
-        if time.monotonic() >= deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             timed_out = True
             _stop_process(process)
             break
-        time.sleep(_POLL_INTERVAL)
+        try:
+            # wait() con timeout a fettine: kernel-side, niente busy-poll;
+            # le fettine tengono reattivi cancel/limite output.
+            process.wait(timeout=min(_POLL_INTERVAL, remaining))
+        except subprocess.TimeoutExpired:
+            continue
 
+    # Chiudi i nostri estremi delle pipe per sbloccare i reader fermi in
+    # read() (nipoti che ereditano gli fd), poi attendili: nessun thread
+    # deve scrivere in `data` mentre _decode lo legge.
+    for stream in (process.stdout, process.stderr):
+        try:
+            if stream is not None:
+                stream.close()
+        except Exception:
+            pass
     for reader in readers:
-        reader.join(timeout=_TERMINATE_TIMEOUT)
+        reader.join(timeout=1.0)
     # A process can exit just as a pipe exceeds its limit.
     output_limited = output_limited or any(reader.limited for reader in readers)
     try:

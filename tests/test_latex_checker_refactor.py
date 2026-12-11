@@ -285,6 +285,7 @@ class LatexCheckerRefactorTest(unittest.TestCase):
 
     def test_live_tabular_indicators_update_on_edit_and_ignore_other_files(self):
         import time
+
         from editor.editor_widget import INDICATOR_LATEX_COL, EditorWidget
         from editor.lexers import set_lexer_by_extension
 

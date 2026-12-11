@@ -33,6 +33,7 @@ import json
 import os
 import re
 import threading
+import time
 from pathlib import Path
 
 from PyQt6.QtCore import QEvent, QPoint, Qt, QTimer, pyqtSignal, pyqtSlot
@@ -169,13 +170,14 @@ th { background: #2d2d2d; }
 _PDF_SCROLLBAR_QSS = """
 QScrollBar:vertical {
     background: #2b2b2b;
-    width: 12px;
+    width: 14px;
     margin: 0;
 }
 QScrollBar::handle:vertical {
     background: #8a8a8a;
     min-height: 24px;
-    border-radius: 5px;
+    border: none;
+    border-radius: 7px;
 }
 QScrollBar::handle:vertical:hover {
     background: #aaaaaa;
@@ -185,13 +187,14 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
 }
 QScrollBar:horizontal {
     background: #2b2b2b;
-    height: 12px;
+    height: 14px;
     margin: 0;
 }
 QScrollBar::handle:horizontal {
     background: #8a8a8a;
     min-width: 24px;
-    border-radius: 5px;
+    border: none;
+    border-radius: 7px;
 }
 QScrollBar::handle:horizontal:hover {
     background: #aaaaaa;
@@ -1060,6 +1063,10 @@ class PreviewPanel(QWidget):
         self._mode: str = "text"
         self._delay_ms: int = Settings.instance().get("preview/delay_ms", 500)
         self._sync_cursor: bool = Settings.instance().get("preview/sync_cursor", True)
+        # SyncTeX inverso (click nel PDF -> sorgente) ha un flag SUO, separato
+        # dal forward (cursore editor -> PDF): prima entrambi passavano da
+        # _sync_cursor, quindi spegnendo il forward moriva anche il reverse.
+        self._sync_reverse: bool = Settings.instance().get("preview/sync_reverse", True)
         self._sync_highlight: bool = Settings.instance().get("preview/sync_highlight", False)
 
         self._timer = QTimer(self)
@@ -1103,7 +1110,12 @@ class PreviewPanel(QWidget):
         # sequenza. Lo settiamo su ogni modifica testo e lo consumiamo al
         # primo cursorPositionChanged successivo, così la sync resta attiva
         # solo per la navigazione vera (click, frecce), non per la scrittura.
-        self._suppress_next_cursor_sync: bool = False
+        # Soppressione sync forward dopo modifiche: finestra temporale,
+        # non un bool "prossimo evento". Col bool, se l'ordine segnali
+        # (textChanged/cursorPositionChanged) era sfavorevole, il flag
+        # restava armato e il PRIMO click dell'utente veniva soppresso:
+        # il sync sembrava rotto.
+        self._suppress_sync_until: float = 0.0
 
         # Debounce selection sync: evidenzia nel PDF il testo selezionato nel .tex
         self._selection_sync_timer = QTimer(self)
@@ -1121,6 +1133,16 @@ class PreviewPanel(QWidget):
         self._cont_scroll_timer.setSingleShot(True)
         self._cont_scroll_timer.setInterval(80)
         self._cont_scroll_timer.timeout.connect(self._pdf_on_cont_scroll)
+        # Coalescing del render continuo da scrollbar: chiamare
+        # _pdf_cont_render_visible a OGNI passo di valueChanged costava
+        # 10-25ms di GUI per passo (loop su tutte le label + sort + evict),
+        # rendendo il drag a scatti. 30ms di coalescing bastano: i worker
+        # asincroni partono comunque appena la coda è aggiornata.
+        self._cont_render_timer = QTimer(self)
+        self._cont_render_timer.setObjectName("preview_continuous_render")
+        self._cont_render_timer.setSingleShot(True)
+        self._cont_render_timer.setInterval(30)
+        self._cont_render_timer.timeout.connect(self._pdf_cont_render_visible)
 
         # Worker asincrono per rasterizzazione pagina PDF
         self._render_worker: _PdfRenderWorker | None = None
@@ -1292,6 +1314,16 @@ class PreviewPanel(QWidget):
         self._pdf_btn_sync.setToolTip(tr("tooltip.preview_sync_toggle"))
         self._pdf_btn_sync.toggled.connect(self._toggle_sync)
 
+        self._pdf_btn_sync_reverse = QToolButton()
+        self._pdf_btn_sync_reverse.setText("↩")
+        self._pdf_btn_sync_reverse.setCheckable(True)
+        self._pdf_btn_sync_reverse.setChecked(self._sync_reverse)
+        self._pdf_btn_sync_reverse.setToolTip(tr(
+            "tooltip.preview_sync_reverse",
+            default="SyncTeX inverso: clicca nel PDF per andare alla riga "
+                    "del sorgente"))
+        self._pdf_btn_sync_reverse.toggled.connect(self._toggle_sync_reverse)
+
         self._pdf_btn_sync_highlight = QToolButton()
         self._pdf_btn_sync_highlight.setText("⌖")
         self._pdf_btn_sync_highlight.setCheckable(True)
@@ -1326,7 +1358,8 @@ class PreviewPanel(QWidget):
                    self._pdf_btn_zoom_reset, self._pdf_btn_zoom_custom,
                    self._pdf_btn_fit_width,
                    self._pdf_btn_fit_page, self._pdf_btn_crop,
-                    self._pdf_btn_links, self._pdf_btn_sync, self._pdf_btn_sync_highlight,
+                    self._pdf_btn_links, self._pdf_btn_sync, self._pdf_btn_sync_reverse,
+                    self._pdf_btn_sync_highlight,
                     self._pdf_btn_open_external, self._pdf_lbl_synctex]:
             pdf_nav.addWidget(w2)
         for btn in [self._pdf_btn_continuous,
@@ -1335,7 +1368,8 @@ class PreviewPanel(QWidget):
                     self._pdf_btn_zoom_reset, self._pdf_btn_zoom_custom,
                     self._pdf_btn_fit_width,
                     self._pdf_btn_fit_page, self._pdf_btn_crop,
-                    self._pdf_btn_links, self._pdf_btn_sync, self._pdf_btn_sync_highlight,
+                    self._pdf_btn_links, self._pdf_btn_sync, self._pdf_btn_sync_reverse,
+                    self._pdf_btn_sync_highlight,
                     self._pdf_btn_open_external]:
             btn.setFixedSize(26, 26)
 
@@ -1413,7 +1447,7 @@ class PreviewPanel(QWidget):
         # economico su un set) rasterizza solo le pagine che stanno per
         # diventare visibili e non lo sono ancora. Vedi _pdf_cont_render_visible.
         self._pdf_scroll_cont.verticalScrollBar().valueChanged.connect(
-            self._pdf_cont_render_visible)
+            self._on_cont_scrollbar_for_render)
         pdf_vl.addWidget(self._pdf_scroll_cont, 1)
         self._pdf_scroll_cont.setVisible(False)
 
@@ -1792,7 +1826,7 @@ class PreviewPanel(QWidget):
 
     @pyqtSlot()
     def _on_text_changed(self) -> None:
-        self._suppress_next_cursor_sync = True
+        self._suppress_sync_until = time.monotonic() + 0.35
         if self._mode == "pdf":
             # L'anteprima PDF riflette il file compilato su disco. Dopo che
             # l'utente ha attivato la compilazione dal pannello, ricompila il
@@ -1873,6 +1907,12 @@ class PreviewPanel(QWidget):
                 self._pdf_refresh()
 
     @pyqtSlot(bool)
+    def _toggle_sync_reverse(self, enabled: bool) -> None:
+        """Abilita/disabilita il click nel PDF che salta al sorgente."""
+        self._sync_reverse = enabled
+        Settings.instance().set("preview/sync_reverse", enabled)
+
+    @pyqtSlot(bool)
     def _toggle_sync_highlight(self, enabled: bool) -> None:
         """Mostra o nasconde il riquadro SyncTeX senza alterare la navigazione pagina."""
         self._sync_highlight = enabled
@@ -1887,12 +1927,11 @@ class PreviewPanel(QWidget):
     def _on_cursor_changed(self, line: int, col: int) -> None:
         if not self._sync_cursor:
             return
-        if self._suppress_next_cursor_sync:
-            # Questo spostamento del cursore è conseguenza di una modifica
-            # al testo (digitazione/cancellazione), non di una navigazione
-            # intenzionale: niente sync forward, altrimenti scriverebbe
-            # basterebbe a far "saltare" la preview a ogni tasto.
-            self._suppress_next_cursor_sync = False
+        if time.monotonic() < self._suppress_sync_until:
+            # Movimento cursore subito dopo una modifica (digitazione):
+            # niente sync forward, altrimenti la preview salterebbe a
+            # ogni tasto. Finestra temporale: dopo 350ms dall'ultima
+            # modifica il prossimo movimento (click incluso) sincronizza.
             return
         # Debounce: accumulate rapid movements (arrow key held down) and
         # only sync after a moment of inactivity. Avoids a SyncTeX subprocess
@@ -2507,7 +2546,7 @@ class PreviewPanel(QWidget):
                 and event.type() == QEvent.Type.MouseButtonPress
                 and event.button() == Qt.MouseButton.LeftButton
                 and self._mode == "markdown"
-                and self._sync_cursor
+                and self._sync_reverse
                 and self._editor is not None):
             cursor = self._web_fallback.cursorForPosition(event.pos())
             line = self._line_for_doc_pos(cursor.position())
@@ -3165,7 +3204,7 @@ class PreviewPanel(QWidget):
         # si scorreva un PDF con molte pagine rasterizzate: i QPixmap evict
         # vengono già liberati dal refcounting / deleteLater.
 
-    _PDF_MAX_WORKERS = 2
+    _PDF_MAX_WORKERS = 4
     # Keep the visible pages plus a small nearby cache.  Distance-based
     # eviction alone can retain too many large QPixmaps while scrolling a
     # long document.
@@ -3407,14 +3446,18 @@ class PreviewPanel(QWidget):
             except Exception:
                 pass
 
-        # Backward SyncTeX
-        if not self._sync_cursor:
+        # Backward SyncTeX (controllato dal suo check dedicato, ↩)
+        if not self._sync_reverse:
             return
         from pathlib import Path as _Path
         pdf_p = _Path(self._pdf_path)
         self._run_synctex_bwd(
             self._synctex_source_path() or pdf_p.with_suffix(".tex"),
             pdf_p, page_idx + 1, pdf_x, pdf_y)
+
+    def _on_cont_scrollbar_for_render(self, _value: int = 0) -> None:
+        if not self._cont_render_timer.isActive():
+            self._cont_render_timer.start()
 
     def _pdf_on_cont_scrollbar_changed(self, _value: int = 0) -> None:
         """Fa partire il timer di aggiornamento pagina solo se non è già in
@@ -3538,8 +3581,8 @@ class PreviewPanel(QWidget):
                         self._pdf_show_page()
                         return
 
-        # --- SYNCTEX ---
-        if not self._sync_cursor:
+        # --- SYNCTEX inverso (check ↩) ---
+        if not self._sync_reverse:
             return
         try:
             from pathlib import Path as _Path
@@ -3550,8 +3593,8 @@ class PreviewPanel(QWidget):
         except Exception:
             pass
 
-    def _goto_tex_line(self, tex_file: str, line: int) -> None:
-        """Naviga all'editor del file .tex e alla riga indicata."""
+    def _goto_tex_line(self, tex_file: str, line: int, column: int = 1) -> None:
+        """Naviga all'editor del file .tex alla riga (e colonna, se nota)."""
         from pathlib import Path as _Path
         mw = self.window()
         if not hasattr(mw, "_tab_manager"):
@@ -3577,6 +3620,15 @@ class PreviewPanel(QWidget):
                 pass
         if editor:
             editor.go_to_line(line)
+            # Word-level: posiziona sulla colonna riportata da SyncTeX
+            # (1-based), entro i limiti della riga.
+            if column and column > 1:
+                try:
+                    row = max(0, line - 1)
+                    max_col = len(editor.text(row))
+                    editor.setCursorPosition(row, min(column - 1, max_col))
+                except Exception:
+                    pass
 
     def _run_synctex_bwd(self, tex_path, pdf_path, page: int, x: float, y: float) -> None:
         """Avvia `synctex edit` (pdf→tex) in background e naviga al risultato."""
@@ -3612,7 +3664,17 @@ class PreviewPanel(QWidget):
         if self._synctex_bwd_worker is not None:
             self._synctex_bwd_worker = None  # cleanup dalla old_list avviene su finished
         if result and "line" in result:
-            self._goto_tex_line(result.get("file"), result["line"])
+            self._goto_tex_line(result.get("file"), result["line"],
+                                int(result.get("column") or 1))
+        elif hasattr(self, "_pdf_lbl_synctex"):
+            # Click senza esito: quasi sempre manca il .synctex.gz
+            # (compilazione senza -synctex=1). Dillo, invece del silenzio.
+            self._pdf_lbl_synctex.setText("⟷ SyncTeX ✗")
+            self._pdf_lbl_synctex.setToolTip(tr(
+                "tooltip.preview_synctex_missing",
+                default="SyncTeX inverso non riuscito: questo PDF non ha "
+                        "il file .synctex.gz. Ricompila con -synctex=1 "
+                        "(i profili predefiniti lo includono già)."))
 
     def go_to_pdf_page_for_line(self, line: int, col: int = 1) -> None:
         """
@@ -3675,8 +3737,12 @@ class PreviewPanel(QWidget):
                 if self._sync_highlight:
                     self._pdf_update_cont_highlight(new_page, old_page)
                 if y_pt is not None:
+                    # force=False: scrolla solo se il punto NON è già
+                    # visibile (anche sulla stessa pagina) — prima con lo
+                    # stesso numero di pagina non si scrollava mai, e il
+                    # PDF non si "allineava" al cursore fuori viewport.
                     QTimer.singleShot(
-                        0, lambda: self._scroll_cont_to_page_y(new_page, y_pt, force_scroll))
+                        0, lambda: self._scroll_cont_to_page_y(new_page, y_pt, False))
             elif force_scroll or self._sync_highlight:
                 self._synctex_scroll_y_pt = y_pt   # applicato in _on_pdf_page_rendered
                 self._synctex_scroll_force = force_scroll

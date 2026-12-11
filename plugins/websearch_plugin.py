@@ -7,6 +7,7 @@ Wikipedia apre il pannello laterale con l'estratto dell'API REST; gli altri apro
 """
 
 import json
+import sys
 import urllib.parse
 
 from PyQt6.QtCore import Qt, QUrl, pyqtSignal
@@ -330,7 +331,14 @@ class WebSearchPlugin(BasePlugin):
     def _ensure_panel(self):
         """Crea il pannello Wikipedia (con QWebEngineView) alla prima apertura."""
         if self._panel is None:
-            self._panel = _WikiPanel(self._mw)
+            try:
+                self._panel = _WikiPanel(self._mw)
+            except Exception as e:
+                # Mai far abortire l'app da uno slot di visibilityChanged:
+                # PyQt trasforma le eccezioni negli slot in qFatal.
+                print(f"[websearch] creazione pannello fallita: {e}",
+                      file=sys.stderr)
+                return None
             self._panel.search_requested.connect(self._on_panel_search)
             self._dock.setWidget(self._panel)
         return self._panel

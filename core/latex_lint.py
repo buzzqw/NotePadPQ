@@ -14,6 +14,9 @@ from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from core.latex_external_tools import run_chktex
 from core.qt_thread import SafeQThread
 
+# Worker parcheggiati allo stop(): restano vivi finché non terminano.
+_ORPHANED_LINT_WORKERS: set = set()
+
 
 def diagnostics_to_errors(file_path, diagnostics) -> list[dict]:
     """Convert ``LatexDiagnostic`` objects to the Build panel error shape."""
@@ -100,7 +103,8 @@ class ChkTexLintService(QObject):
         if not self._pending_path:
             return
         if self._worker is not None and self._worker.isRunning():
-            self._timer.start(250)
+            # Niente polling a 250ms: _pending_path resta impostato e
+            # _on_completed riavvia il lint quando il worker finisce.
             return
         path = self._pending_path
         self._pending_path = ""
@@ -113,17 +117,31 @@ class ChkTexLintService(QObject):
 
     def _on_completed(self, path: str, generation: int,
                        diagnostics: object) -> None:
+        if self.sender() is self._worker:
+            self._worker = None
         if generation != self._generation:
+            if self._pending_path:
+                self._start()
             return
-        self._worker = None
         self.diagnostics_ready.emit(path, diagnostics)
+        if self._pending_path:
+            self._start()
 
     def stop(self) -> None:
         self._timer.stop()
         self._pending_path = ""
+        self._generation += 1  # invalida i risultati in volo
         worker = self._worker
-        if worker is not None:
-            worker.wait(2000)
+        self._worker = None
+        if worker is not None and worker.isRunning():
+            try:
+                worker.completed.disconnect(self._on_completed)
+            except (TypeError, RuntimeError):
+                pass
+            if not worker.wait(500):
+                _ORPHANED_LINT_WORKERS.add(worker)
+                worker.finished.connect(
+                    lambda w=worker: _ORPHANED_LINT_WORKERS.discard(w))
 
 
 __all__ = ["ChkTexLintService", "diagnostics_to_errors"]

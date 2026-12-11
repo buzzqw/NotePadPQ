@@ -123,11 +123,11 @@ class _HexPanel(QWidget):
 
         # Barra superiore
         top = QHBoxLayout()
-        self._file_label = QLabel("Nessun file")
+        self._file_label = QLabel(tr("plugin.hex_viewer.no_file"))
         self._file_label.setStyleSheet("font-size: 11px; color: #888;")
         top.addWidget(self._file_label, 1)
 
-        btn_load = QPushButton("⟳ Carica file corrente")
+        btn_load = QPushButton(tr("plugin.hex_viewer.load_current"))
         btn_load.setFixedHeight(24)
         btn_load.clicked.connect(self.load_current)
         top.addWidget(btn_load)
@@ -135,9 +135,9 @@ class _HexPanel(QWidget):
 
         # Ricerca byte
         search_row = QHBoxLayout()
-        search_row.addWidget(QLabel("Cerca byte (hex):"))
+        search_row.addWidget(QLabel(tr("plugin.hex_viewer.search_bytes_label")))
         self._search_input = QLineEdit()
-        self._search_input.setPlaceholderText("es. 4D 5A  oppure  FF FE")
+        self._search_input.setPlaceholderText(tr("plugin.hex_viewer.search_example"))
         self._search_input.setMaximumWidth(200)
         search_row.addWidget(self._search_input)
         self._btn_search = QPushButton("Cerca")
@@ -146,7 +146,7 @@ class _HexPanel(QWidget):
         search_row.addWidget(self._btn_search)
         search_row.addStretch()
 
-        search_row.addWidget(QLabel("Offset iniziale:"))
+        search_row.addWidget(QLabel(tr("plugin.hex_viewer.start_offset")))
         self._offset_spin = QSpinBox()
         self._offset_spin.setRange(0, 0)
         self._offset_spin.setSingleStep(256)
@@ -260,7 +260,7 @@ class _HexPanel(QWidget):
     def _search_bytes(self) -> None:
         if self._search_worker and self._search_worker.isRunning():
             self._search_worker.cancel()
-            self._info.setText("Annullamento ricerca…")
+            self._info.setText(tr("plugin.hex_viewer.cancelling_search"))
             return
         hex_str = self._search_input.text().strip()
         if not hex_str:
@@ -268,7 +268,7 @@ class _HexPanel(QWidget):
         try:
             needle = bytes.fromhex(hex_str.replace(" ", ""))
         except ValueError:
-            self._info.setText("⚠ Sequenza hex non valida")
+            self._info.setText(tr("plugin.hex_viewer.invalid_hex"))
             return
 
         source: Path | bytes
@@ -278,7 +278,7 @@ class _HexPanel(QWidget):
         worker = _HexSearchWorker(source, needle)
         self._search_worker = worker
         self._btn_search.setText("Annulla")
-        self._info.setText("Ricerca in corso…")
+        self._info.setText(tr("plugin.hex_viewer.searching"))
         worker.completed.connect(
             lambda pos, error, g=generation, text=hex_str:
                 self._search_completed(pos, error, text, g))

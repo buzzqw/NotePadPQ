@@ -1761,12 +1761,16 @@ class _LanguageToolbarWidget(QWidget):
                                     pass
                             loop2.quit()
                         view.page().printToPdf(_pdf_done, _effective_layout)
+                        from PyQt6.QtCore import QTimer as _QT2
+                        _QT2.singleShot(30000, loop2.quit)
                         loop2.exec()
                     view.deleteLater()
 
                 loop = QEventLoop()
                 view.loadFinished.connect(_on_load)
                 view.loadFinished.connect(lambda _: loop.quit())
+                from PyQt6.QtCore import QTimer as _QT
+                _QT.singleShot(30000, loop.quit)
                 loop.exec()
                 _exported = _we_ok[0]
             except Exception as exc:

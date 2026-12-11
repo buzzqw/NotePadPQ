@@ -288,14 +288,14 @@ class _CredentialsDialog(QDialog):
     def __init__(self, git=None, parent=None):
         super().__init__(parent)
         self._git = git
-        self.setWindowTitle("Git — Utente & Token")
+        self.setWindowTitle(tr("plugin.git.credentials_title"))
         self.setMinimumWidth(500)
         self._build_ui()
         self._load_values()
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        grp_id = QGroupBox("Identità Git")
+        grp_id = QGroupBox(tr("plugin.git.identity"))
         fl = QFormLayout(grp_id)
         self._name_local   = QLineEdit()
         self._email_local  = QLineEdit()
@@ -307,7 +307,7 @@ class _CredentialsDialog(QDialog):
         fl.addRow("Email (globale):",       self._email_global)
         layout.addWidget(grp_id)
 
-        grp_gh = QGroupBox("GitHub — Personal Access Token")
+        grp_gh = QGroupBox(tr("plugin.git.github_pat"))
         gl = QFormLayout(grp_gh)
         self._gh_token = QLineEdit()
         self._gh_token.setEchoMode(QLineEdit.EchoMode.Password)
@@ -317,10 +317,10 @@ class _CredentialsDialog(QDialog):
             QLineEdit.EchoMode.Normal if v else QLineEdit.EchoMode.Password))
         r1 = QHBoxLayout(); r1.addWidget(self._gh_token); r1.addWidget(btn_gh)
         gl.addRow("Token:", r1)
-        gl.addRow(QLabel("<small>github.com/settings/tokens → scope: repo, workflow</small>"))
+        gl.addRow(QLabel(tr("plugin.git.github_pat_hint")))
         layout.addWidget(grp_gh)
 
-        grp_gl = QGroupBox("GitLab — Personal Access Token")
+        grp_gl = QGroupBox(tr("plugin.git.gitlab_pat"))
         gll = QFormLayout(grp_gl)
         self._gl_url   = QLineEdit(); self._gl_url.setPlaceholderText("https://gitlab.com")
         self._gl_token = QLineEdit(); self._gl_token.setEchoMode(QLineEdit.EchoMode.Password)
@@ -331,7 +331,7 @@ class _CredentialsDialog(QDialog):
         r2 = QHBoxLayout(); r2.addWidget(self._gl_token); r2.addWidget(btn_gl)
         gll.addRow("URL GitLab:", self._gl_url)
         gll.addRow("Token:", r2)
-        gll.addRow(QLabel("<small>gitlab.com/-/user_settings/personal_access_tokens → scope: api, read/write_repository</small>"))
+        gll.addRow(QLabel(tr("plugin.git.gitlab_pat_hint")))
         layout.addWidget(grp_gl)
 
         btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
@@ -363,7 +363,7 @@ class _CredentialsDialog(QDialog):
             QMessageBox.warning(self, "Git", str(exc))
             return
         if v := self._gl_url.text().strip():   self._settings().set("git/gitlab_url", v)
-        QMessageBox.information(self, "Git", "Configurazione salvata.")
+        QMessageBox.information(self, "Git", tr("plugin.git.config_saved"))
         self.accept()
 
     @staticmethod
@@ -380,7 +380,7 @@ class _CommitDialog(QDialog):
     def __init__(self, files: list[str], branch: str, parent=None,
                  preselected: list[str] | None = None):
         super().__init__(parent)
-        self.setWindowTitle("Git — Commit")
+        self.setWindowTitle(tr("plugin.git.commit_title"))
         self.setMinimumSize(520, 420)
         self._files = list(files)
         self._preselected = set(preselected if preselected is not None else files)
@@ -615,7 +615,7 @@ class _GitPanel(QWidget):
         dl = QVBoxLayout(diff_w)
         dl.setContentsMargins(0, 0, 0, 0)
         diff_top = QHBoxLayout()
-        self._diff_staged_cb = QCheckBox("Staged")
+        self._diff_staged_cb = QCheckBox(tr("plugin.git.staged_label"))
         self._diff_staged_cb.setToolTip(tr(
             "tooltip.git_diff_staged",
             default="Mostra la differenza rispetto all'area di stage",
@@ -665,13 +665,13 @@ class _GitPanel(QWidget):
         config_w = QWidget()
         cfl = QVBoxLayout(config_w)
         cfl.setContentsMargins(4,4,4,4)
-        self._cfg_name_lbl  = QLabel("Nome: —")
-        self._cfg_email_lbl = QLabel("Email: —")
+        self._cfg_name_lbl  = QLabel(tr("plugin.git.name_dash"))
+        self._cfg_email_lbl = QLabel(tr("plugin.git.email_dash"))
         self._cfg_name_lbl.setStyleSheet("font-size:11px")
         self._cfg_email_lbl.setStyleSheet("font-size:11px")
         cfl.addWidget(self._cfg_name_lbl)
         cfl.addWidget(self._cfg_email_lbl)
-        btn_creds = QPushButton("⚙  Configura utente & token…")
+        btn_creds = QPushButton(tr("plugin.git.configure_user_token"))
         btn_creds.clicked.connect(self._open_credentials)
         cfl.addWidget(btn_creds)
         btn_open_folder = QPushButton(tr(
@@ -680,7 +680,7 @@ class _GitPanel(QWidget):
         btn_open_folder.clicked.connect(self._open_repo_folder)
         self._action_buttons.append(btn_open_folder)
         cfl.addWidget(btn_open_folder)
-        cfl.addWidget(QLabel("git config locale:"))
+        cfl.addWidget(QLabel(tr("plugin.git.local_config")))
         self._cfg_view = QPlainTextEdit()
         self._cfg_view.setReadOnly(True)
         self._cfg_view.setFont(QFont("Monospace", 9))
@@ -780,7 +780,7 @@ class _GitPanel(QWidget):
                 return
             repo_dir = selected
         self._set_repo(repo_dir)
-        self._log(tr("git.repo_opened", default=f"Repository: {repo_dir}"), True)
+        self._log(tr("git.repo_opened", folder=str(repo_dir)), True)
 
     def _open_repo_folder(self) -> None:
         if not self._repo_dir:

@@ -42,10 +42,9 @@ from PyQt6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
-    QStackedWidget,
     QScrollArea,
-    QSplitter,
     QSpinBox,
+    QStackedWidget,
     QTextEdit,
     QToolBar,
     QTreeWidget,
@@ -55,6 +54,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.build_manager import DEFAULT_PROFILES, BuildManager
+from core.qt_thread import safe_thread_target
 from i18n.i18n import tr
 
 if TYPE_CHECKING:
@@ -193,7 +193,7 @@ class _AIAnalyzeDialog(QDialog):
             except Exception:
                 self._ollama_ready.emit(None)
 
-        threading.Thread(target=_fetch, daemon=True).start()
+        threading.Thread(target=safe_thread_target(_fetch), daemon=True).start()
 
     def _set_ollama_models(self, models) -> None:
         if self._providers.get(self._provider_combo.currentText(), {}).get("id") != "ollama":
@@ -239,7 +239,7 @@ class _AIAnalyzeDialog(QDialog):
             except Exception:
                 self._anthropic_ready.emit(None)
 
-        threading.Thread(target=_fetch, daemon=True).start()
+        threading.Thread(target=safe_thread_target(_fetch), daemon=True).start()
 
     def _set_anthropic_models(self, models) -> None:
         self._btn_refresh.setEnabled(True)

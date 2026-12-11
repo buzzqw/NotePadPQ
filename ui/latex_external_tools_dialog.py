@@ -26,6 +26,11 @@ from core.latex_external_tools import (
     run_lacheck,
 )
 from core.qt_thread import SafeQThread
+from i18n.i18n import tr
+
+# Worker parcheggiati a dialog chiuso: tenere vivi i QThread ancora in
+# esecuzione (evita "QThread destroyed while running") finché non finiscono.
+_ORPHANED_TOOL_WORKERS: set = set()
 
 
 class _ExternalToolWorker(SafeQThread):
@@ -68,7 +73,7 @@ class LatexExternalToolsDialog(QDialog):
 
     def __init__(self, editor, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("LaTeX external tools")
+        self.setWindowTitle(tr("latex_external_tools.title"))
         self.setMinimumSize(760, 480)
         self._editor = editor
         self._worker: _ExternalToolWorker | None = None
@@ -76,16 +81,15 @@ class LatexExternalToolsDialog(QDialog):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        self._status = QLabel(
-            "Strumenti opzionali: ChkTeX, lacheck, latexindent e tex-fmt")
+        self._status = QLabel(tr("latex_external_tools.subtitle"))
         self._status.setStyleSheet("color: #9cdcfe;")
         layout.addWidget(self._status)
         buttons = QHBoxLayout()
         for label, operation in [
-            ("Esegui ChkTeX", "chktex"),
-            ("Esegui lacheck", "lacheck"),
-            ("Formatta con latexindent", "latexindent"),
-            ("Formatta con tex-fmt", "texfmt"),
+            (tr("latex_external_tools.run_chktex"), "chktex"),
+            (tr("latex_external_tools.run_lacheck"), "lacheck"),
+            (tr("latex_external_tools.fmt_latexindent"), "latexindent"),
+            (tr("latex_external_tools.fmt_texfmt"), "texfmt"),
         ]:
             button = QPushButton(label)
             button.clicked.connect(lambda _checked=False, op=operation: self._start(op))
@@ -113,11 +117,11 @@ class LatexExternalToolsDialog(QDialog):
     def _start(self, operation: str) -> None:
         path = getattr(self._editor, "file_path", None)
         if path is None:
-            self._status.setText("Salva il documento prima di usare lo strumento esterno.")
+            self._status.setText(tr("latex_external_tools.save_first"))
             return
         if self._worker is not None and self._worker.isRunning():
             return
-        self._status.setText(f"Esecuzione di {operation}…")
+        self._status.setText(tr("latex_external_tools.running", operation=operation))
         self._tree.clear()
         self._worker = _ExternalToolWorker(operation, Path(path), self._editor.get_content())
         self._worker.completed.connect(self._completed)
@@ -216,8 +220,7 @@ class LatexExternalToolsDialog(QDialog):
         diagnostic = item.data(0, Qt.ItemDataRole.UserRole)
         fix = self._fix_for_selected()
         if diagnostic is None or fix is None:
-            self._status.setText(
-                "Nessuna correzione automatica per questo avviso.")
+            self._status.setText(tr("latex_external_tools.no_autofix"))
             return
         line_no = int(diagnostic.line) - 1
         line = self._editor.text(line_no)
@@ -248,8 +251,20 @@ class LatexExternalToolsDialog(QDialog):
         menu.exec(self._tree.viewport().mapToGlobal(position))
 
     def closeEvent(self, event) -> None:
-        if self._worker is not None and self._worker.isRunning():
-            self._worker.wait()
+        worker = self._worker
+        self._worker = None
+        if worker is not None and worker.isRunning():
+            # Mai wait() illimitato sul GUI thread: se lo strumento è
+            # bloccato, scollega e parcheggia il worker (set globale,
+            # rimosso su finished) lasciandolo terminare da solo.
+            try:
+                worker.completed.disconnect(self._completed)
+            except (TypeError, RuntimeError):
+                pass
+            if not worker.wait(2000):
+                _ORPHANED_TOOL_WORKERS.add(worker)
+                worker.finished.connect(
+                    lambda w=worker: _ORPHANED_TOOL_WORKERS.discard(w))
         super().closeEvent(event)
 
 

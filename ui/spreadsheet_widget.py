@@ -477,7 +477,7 @@ class ImportWizardDialog(QDialog):
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
 
-        grp_raw = QGroupBox("Anteprima testo grezzo (prime 15 righe)")
+        grp_raw = QGroupBox(tr("spreadsheet.grp_raw_preview"))
         raw_lay = QVBoxLayout(grp_raw)
         self._raw_view = QPlainTextEdit()
         self._raw_view.setReadOnly(True)
@@ -489,7 +489,7 @@ class ImportWizardDialog(QDialog):
 
         opts_row = QHBoxLayout()
 
-        grp_delim = QGroupBox("Separatore di colonna")
+        grp_delim = QGroupBox(tr("spreadsheet.grp_delimiter"))
         delim_lay = QVBoxLayout(grp_delim)
         self._delim_group = QButtonGroup(self)
 
@@ -504,7 +504,7 @@ class ImportWizardDialog(QDialog):
             self._delim_group.addButton(rb)
             delim_lay.addWidget(rb)
 
-        rb_custom = QRadioButton("Altro:")
+        rb_custom = QRadioButton(tr("spreadsheet.other_label"))
         rb_custom.setProperty("delim_char", "__custom__")
         rb_custom.toggled.connect(self._update_preview)
         self._delim_group.addButton(rb_custom)
@@ -520,14 +520,14 @@ class ImportWizardDialog(QDialog):
         grp_delim.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         opts_row.addWidget(grp_delim)
 
-        grp_opts = QGroupBox("Opzioni aggiuntive")
+        grp_opts = QGroupBox(tr("spreadsheet.grp_options"))
         other_lay = QVBoxLayout(grp_opts)
-        self._cb_header = QCheckBox("Prima riga come intestazione colonne")
+        self._cb_header = QCheckBox(tr("spreadsheet.first_row_header"))
         self._cb_header.setChecked(True)
         self._cb_header.toggled.connect(self._update_preview)
         other_lay.addWidget(self._cb_header)
         enc_row = QHBoxLayout()
-        enc_row.addWidget(QLabel("Codifica testo:"))
+        enc_row.addWidget(QLabel(tr("spreadsheet.text_encoding")))
         self._enc_combo = QComboBox()
         _ENCS = ["utf-8", "utf-8-sig", "latin-1", "windows-1252", "utf-16", "iso-8859-1"]
         self._enc_combo.addItems(_ENCS)
@@ -540,12 +540,12 @@ class ImportWizardDialog(QDialog):
         enc_row.addWidget(self._enc_combo)
         enc_row.addStretch()
         other_lay.addLayout(enc_row)
-        other_lay.addWidget(QLabel("(rilevata automaticamente)"))
+        other_lay.addWidget(QLabel(tr("spreadsheet.auto_detected")))
         other_lay.addStretch()
         opts_row.addWidget(grp_opts)
         layout.addLayout(opts_row)
 
-        grp_prev = QGroupBox("Anteprima tabella (prime 10 righe dati)")
+        grp_prev = QGroupBox(tr("spreadsheet.grp_table_preview"))
         prev_lay = QVBoxLayout(grp_prev)
         self._preview_table = QTableWidget()
         self._preview_table.setMaximumHeight(180)
@@ -1324,8 +1324,10 @@ class SpreadsheetLoadWorker(SafeQThread):
                 pass
             worker.requestInterruption()
         for worker in workers:
-            worker.wait()
-            cls._active_workers.discard(worker)
+            # aboutToQuit: mai wait() illimitato (blocca l'uscita). Quelli
+            # ancora in esecuzione restano nel set finché run() non finisce.
+            if worker.wait(2000):
+                cls._active_workers.discard(worker)
 
     def run(self) -> None:
         try:
@@ -1353,7 +1355,7 @@ class ChartDialog(QDialog):
         self._fig = None
         self._canvas = None
 
-        self.setWindowTitle("Crea grafico")
+        self.setWindowTitle(tr("spreadsheet.chart_title"))
         self.setMinimumSize(640, 500)
         self.resize(720, 560)
         self._build_ui()
@@ -1363,7 +1365,7 @@ class ChartDialog(QDialog):
         layout = QVBoxLayout(self)
 
         type_row = QHBoxLayout()
-        type_row.addWidget(QLabel("Tipo:"))
+        type_row.addWidget(QLabel(tr("spreadsheet.label_chart_type")))
         grp = QButtonGroup(self)
         for label, key in self._TYPES:
             rb = QRadioButton(label)
@@ -1382,16 +1384,16 @@ class ChartDialog(QDialog):
             self._canvas = FigureCanvas(self._fig)
             layout.addWidget(self._canvas, 1)
         except ImportError:
-            lbl = QLabel("matplotlib non disponibile.\nInstalla: pip install matplotlib")
+            lbl = QLabel(tr("spreadsheet.matplotlib_missing"))
             lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             layout.addWidget(lbl, 1)
 
         btn_row = QHBoxLayout()
-        btn_save = QPushButton("💾 Salva immagine…")
+        btn_save = QPushButton(tr("spreadsheet.btn_save_image"))
         btn_save.clicked.connect(self._save_image)
         btn_row.addWidget(btn_save)
         btn_row.addStretch()
-        btn_close = QPushButton("Chiudi")
+        btn_close = QPushButton(tr("spreadsheet.btn_close"))
         btn_close.setDefault(True)
         btn_close.clicked.connect(self.accept)
         btn_row.addWidget(btn_close)
@@ -1555,107 +1557,89 @@ class SpreadsheetWidget(QWidget):
         toolbar.addWidget(self._file_label)
 
         if self._read_only:
-            ro_lbl = QLabel("⚠ Sola lettura (.xls)")
+            ro_lbl = QLabel(tr("spreadsheet.read_only_xls"))
             ro_lbl.setStyleSheet("color: orange; font-size: 11px; margin-left: 12px;")
             toolbar.addWidget(ro_lbl)
 
         toolbar.addStretch()
 
         if not self._read_only:
-            btn_ins_row = QPushButton("+ Riga")
+            btn_ins_row = QPushButton(tr("spreadsheet.add_row"))
             btn_ins_row.setFixedHeight(24)
             btn_ins_row.setToolTip(
-                "Inserisce una riga vuota sotto l'ultima riga selezionata\n"
-                "(in fondo se nessuna riga è selezionata)"
+                tr("spreadsheet.tooltip_add_row")
             )
             btn_ins_row.clicked.connect(self._add_row_below)
             toolbar.addWidget(btn_ins_row)
 
-            btn_add_col = QPushButton("+ Colonna")
+            btn_add_col = QPushButton(tr("spreadsheet.add_column"))
             btn_add_col.setFixedHeight(24)
-            btn_add_col.setToolTip("Aggiunge una colonna vuota a destra")
+            btn_add_col.setToolTip(tr("spreadsheet.tooltip_add_column"))
             btn_add_col.clicked.connect(self._add_column)
             toolbar.addWidget(btn_add_col)
 
-            btn_del_col = QPushButton("− Colonna sel.")
+            btn_del_col = QPushButton(tr("spreadsheet.del_columns"))
             btn_del_col.setFixedHeight(24)
-            btn_del_col.setToolTip("Elimina le colonne delle celle selezionate")
+            btn_del_col.setToolTip(tr("spreadsheet.tooltip_del_columns"))
             btn_del_col.clicked.connect(self._delete_selected_columns)
             toolbar.addWidget(btn_del_col)
 
-            btn_del_rows = QPushButton("− Righe sel.")
+            btn_del_rows = QPushButton(tr("spreadsheet.btn_del_rows"))
             btn_del_rows.setFixedHeight(24)
-            btn_del_rows.setToolTip("Elimina le righe selezionate")
+            btn_del_rows.setToolTip(tr("spreadsheet.tooltip_del_rows"))
             btn_del_rows.clicked.connect(self._delete_selected_rows)
             toolbar.addWidget(btn_del_rows)
 
-        btn_filter = QPushButton("🔍 Filtro")
+        btn_filter = QPushButton(tr("spreadsheet.filter_btn"))
         btn_filter.setFixedHeight(24)
         btn_filter.setCheckable(True)
-        btn_filter.setToolTip("Mostra/nasconde la barra filtri (Ctrl+F)")
+        btn_filter.setToolTip(tr("spreadsheet.tooltip_filter"))
         btn_filter.clicked.connect(self._toggle_filter_bar)
         toolbar.addWidget(btn_filter)
         self._btn_filter = btn_filter
 
         if not self._read_only:
-            self._btn_save = QPushButton("💾 Salva")
+            self._btn_save = QPushButton(tr("spreadsheet.btn_save"))
             self._btn_save.setFixedHeight(24)
             self._btn_save.setEnabled(False)
-            self._btn_save.setToolTip("Salva il foglio sul disco (Ctrl+S)")
+            self._btn_save.setToolTip(tr("spreadsheet.tooltip_save"))
             self._btn_save.clicked.connect(self._save)
             toolbar.addWidget(self._btn_save)
 
-        btn_save_as = QPushButton("📤 Esporta/Salva come…")
+        btn_save_as = QPushButton(tr("spreadsheet.btn_save_as"))
         btn_save_as.setFixedHeight(24)
         btn_save_as.setToolTip(
-            "Salva il foglio in un nuovo file scegliendo il formato\n"
-            "Conversione disponibile: CSV ↔ XLSX ↔ ODS ↔ TSV"
+            tr("spreadsheet.tooltip_save_as_long")
         )
         btn_save_as.clicked.connect(self._on_save_as_clicked)
         toolbar.addWidget(btn_save_as)
 
-        btn_pdf = QPushButton("→ PDF")
+        btn_pdf = QPushButton(tr("spreadsheet.export_pdf_btn"))
         btn_pdf.setFixedHeight(24)
-        btn_pdf.setToolTip("Esporta il foglio corrente come PDF")
+        btn_pdf.setToolTip(tr("spreadsheet.tooltip_export_pdf"))
         btn_pdf.clicked.connect(self.export_pdf)
         toolbar.addWidget(btn_pdf)
 
-        btn_md = QPushButton("→ Markdown")
+        btn_md = QPushButton(tr("spreadsheet.export_md_btn"))
         btn_md.setFixedHeight(24)
         btn_md.setToolTip(
-            "Converte il foglio in tabella Markdown\n"
-            "Apre il risultato in una nuova scheda"
+            tr("spreadsheet.tooltip_export_md")
         )
         btn_md.clicked.connect(self._convert_markdown)
         toolbar.addWidget(btn_md)
 
-        btn_tex = QPushButton("→ tabularx")
+        btn_tex = QPushButton(tr("spreadsheet.export_tex_btn"))
         btn_tex.setFixedHeight(24)
         btn_tex.setToolTip(
-            "Converte il foglio in ambiente tabularx LaTeX\n"
-            "Apre il risultato in una nuova scheda"
+            tr("spreadsheet.tooltip_export_tex")
         )
         btn_tex.clicked.connect(self._convert_tabularx)
         toolbar.addWidget(btn_tex)
 
-        btn_chart = QPushButton("📊 Grafico")
+        btn_chart = QPushButton(tr("spreadsheet.chart_btn"))
         btn_chart.setFixedHeight(24)
         btn_chart.setToolTip(
-            "Crea un grafico dalla selezione corrente\n"
-            "\n"
-            "Come usarlo:\n"
-            "  1. Seleziona le celle che vuoi visualizzare\n"
-            "  2. Clicca questo pulsante\n"
-            "  3. Scegli il tipo: Barre, Linea o Torta\n"
-            "\n"
-            "Formato dati atteso:\n"
-            "  • Prima colonna = etichette (es. nomi, mesi) — se non numerica\n"
-            "  • Colonne successive = serie numeriche da tracciare\n"
-            "  • Se tutte le colonne sono numeriche, l'asse X usa i numeri di riga\n"
-            "\n"
-            "Note:\n"
-            "  • La torta usa solo la prima serie numerica (max 12 valori)\n"
-            "  • Il grafico può essere salvato come PNG, SVG o PDF"
+            tr("spreadsheet.tooltip_chart")
         )
         btn_chart.clicked.connect(self._create_chart)
         toolbar.addWidget(btn_chart)
@@ -1682,7 +1666,7 @@ class SpreadsheetWidget(QWidget):
             "QPushButton { font-weight: bold; font-size: 12px; }"
             "QPushButton:hover { background: #3a3a5a; border-radius: 3px; }"
         )
-        self._fx_btn.setToolTip("Inserisci funzione…\nMostra l'elenco delle funzioni disponibili")
+        self._fx_btn.setToolTip(tr("spreadsheet.tooltip_fx"))
         self._fx_btn.clicked.connect(self._show_formula_menu)
         fx_row.addWidget(self._fx_btn)
         self._cell_ref = QLineEdit()
@@ -1690,19 +1674,12 @@ class SpreadsheetWidget(QWidget):
         self._cell_ref.setFixedWidth(52)
         self._cell_ref.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._cell_ref.setPlaceholderText("A1")
-        self._cell_ref.setToolTip("Indirizzo della cella selezionata")
+        self._cell_ref.setToolTip(tr("spreadsheet.tooltip_cell_address"))
         fx_row.addWidget(self._cell_ref)
         self._formula_bar = QLineEdit()
-        self._formula_bar.setPlaceholderText("Seleziona una cella per modificarla…")
+        self._formula_bar.setPlaceholderText(tr("spreadsheet.formula_placeholder"))
         self._formula_bar.setToolTip(
-            "Mostra e modifica il contenuto grezzo della cella selezionata.\n"
-            "Le formule iniziano con = (esempi):\n"
-            "  =SUM(A1:A10)        somma da A1 ad A10\n"
-            "  =AVERAGE(B1:B5)     media\n"
-            "  =IF(A1>0,\"sì\",\"no\")  condizione\n"
-            "  =A1+B1*2            aritmetica\n"
-            "  =CONCAT(A1,\" \",B1)  testo\n"
-            "\nPremi Invio per confermare, Esc per annullare."
+            tr("spreadsheet.tooltip_formula_bar")
         )
         self._formula_bar.returnPressed.connect(self._apply_formula_bar)
         self._formula_bar.installEventFilter(self)
@@ -1731,16 +1708,13 @@ class SpreadsheetWidget(QWidget):
         hh.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         hh.customContextMenuRequested.connect(self._on_header_context_menu)
         hh.setToolTip(
-            "Click: ordina per questa colonna\n"
-            "Shift+Click: aggiunge colonna all'ordinamento\n"
-            "Trascina: sposta la colonna\n"
-            "Tasto destro: rinomina o elimina colonna"
+            tr("spreadsheet.tooltip_header_sort")
         )
 
         vh = self._view.verticalHeader()
         vh.setDefaultSectionSize(22)
         vh.setSectionsMovable(True)
-        vh.setToolTip("Trascina per spostare la riga")
+        vh.setToolTip(tr("spreadsheet.tooltip_drag_row"))
         vh.sectionMoved.connect(self._on_row_moved)
 
         if self._read_only:
@@ -1760,7 +1734,7 @@ class SpreadsheetWidget(QWidget):
         layout.addWidget(self._view, 1)
 
         # ── Status bar ────────────────────────────────────────────────────────
-        self._status = QLabel("Pronto")
+        self._status = QLabel(tr("spreadsheet.ready"))
         self._status.setStyleSheet("font-size: 11px; color: #888;")
         layout.addWidget(self._status)
 
@@ -1772,7 +1746,7 @@ class SpreadsheetWidget(QWidget):
         lay.setContentsMargins(6, 2, 6, 2)
         lay.setSpacing(6)
 
-        lay.addWidget(QLabel("🔍 Filtra:"))
+        lay.addWidget(QLabel(tr("spreadsheet.filter_label")))
 
         self._filter_col = QComboBox()
         self._filter_col.setFixedHeight(22)
@@ -1785,7 +1759,7 @@ class SpreadsheetWidget(QWidget):
 
         self._filter_text = QLineEdit()
         self._filter_text.setFixedHeight(22)
-        self._filter_text.setPlaceholderText("testo da cercare…")
+        self._filter_text.setPlaceholderText(tr("spreadsheet.filter_placeholder"))
         self._filter_text.setMinimumWidth(180)
         self._filter_text.setStyleSheet(
             "QLineEdit { background: #1e1e2e; color: #dddddd;"
@@ -1800,9 +1774,9 @@ class SpreadsheetWidget(QWidget):
 
         lay.addStretch()
 
-        btn_clear = QPushButton("✗ Pulisci")
+        btn_clear = QPushButton(tr("spreadsheet.btn_filter_clear"))
         btn_clear.setFixedHeight(22)
-        btn_clear.setToolTip("Rimuove il filtro attivo")
+        btn_clear.setToolTip(tr("spreadsheet.tooltip_filter_clear"))
         btn_clear.clicked.connect(self._clear_filters)
         lay.addWidget(btn_clear)
 
@@ -2048,7 +2022,7 @@ class SpreadsheetWidget(QWidget):
         sel = self._view.selectionModel().selectedIndexes()
         if not sel:
             QMessageBox.information(
-                self, "Grafico", "Seleziona almeno una colonna di dati per creare un grafico."
+                self, tr("spreadsheet.chart_msg_title"), tr("spreadsheet.chart_no_columns")
             )
             return
 
@@ -2204,8 +2178,8 @@ class SpreadsheetWidget(QWidget):
             for btn in self._sheet_buttons.values():
                 btn.setEnabled(True)
         if message and not headers:
-            self._status.setText("Errore caricamento")
-            QMessageBox.warning(self, "Errore caricamento foglio", message)
+            self._status.setText(tr("spreadsheet.load_error_status"))
+            QMessageBox.warning(self, tr("spreadsheet.load_error"), message)
             return
         if not headers and not data:
             headers = [f"Col{i+1}" for i in range(5)]
@@ -2223,17 +2197,18 @@ class SpreadsheetWidget(QWidget):
         self._current_sheet = current or requested_sheet
         self._formula_bar.setText("")
         self._cell_ref.setText("")
-        self._status.setText("Pronto")
+        self._status.setText(tr("spreadsheet.ready"))
         if hasattr(self, "_sheet_buttons"):
             for name, btn in self._sheet_buttons.items():
                 btn.setChecked(name == self._current_sheet)
                 self._update_sheet_btn_style(btn, name == self._current_sheet)
         if message:
-            QMessageBox.warning(self, "Foglio di calcolo", message)
+            QMessageBox.warning(self, tr("plugin.spreadsheet.title"), message)
 
     def closeEvent(self, event) -> None:
         self._closing = True
         worker = self._sheet_worker
+        self._sheet_worker = None
         if worker is not None:
             try:
                 worker.loaded.disconnect()
@@ -2241,9 +2216,11 @@ class SpreadsheetWidget(QWidget):
             except (TypeError, RuntimeError):
                 pass
             worker.requestInterruption()
-            worker.wait()
-            self._sheet_worker = None
-            worker.deleteLater()
+            # wait() limitato: se il load è bloccato in I/O la chiusura non
+            # deve congelarsi. Il worker resta in _active_workers (rimosso
+            # dal run() stesso quando termina davvero).
+            if worker.wait(2000):
+                worker.deleteLater()
         super().closeEvent(event)
 
     # ── Selezione / Status ────────────────────────────────────────────────────
@@ -2251,7 +2228,7 @@ class SpreadsheetWidget(QWidget):
     def _on_selection_changed(self) -> None:
         sel = self._view.selectionModel().selectedIndexes()
         if not sel:
-            self._status.setText("Pronto")
+            self._status.setText(tr("spreadsheet.ready"))
             return
         rows = {idx.row() for idx in sel}
         cols = {idx.column() for idx in sel}
@@ -2294,7 +2271,7 @@ class SpreadsheetWidget(QWidget):
             self._delimiter,
         )
         if err:
-            QMessageBox.warning(self, "Errore salvataggio", err)
+            QMessageBox.warning(self, tr("spreadsheet.save_error_title"), err)
         else:
             self._model.mark_saved()
 
@@ -2368,7 +2345,7 @@ class SpreadsheetWidget(QWidget):
             dest_path, self._model.get_headers(), self._model.get_data(), delim
         )
         if err:
-            QMessageBox.warning(self, "Errore salvataggio", err)
+            QMessageBox.warning(self, tr("spreadsheet.save_error_title"), err)
         else:
             self.file_path = dest_path
             self._delimiter = delim
@@ -2429,11 +2406,11 @@ class SpreadsheetWidget(QWidget):
             doc.print(printer)
             import os
             if os.path.exists(str(p)) and os.path.getsize(str(p)) > 0:
-                QMessageBox.information(self, "Esporta come PDF", f"PDF esportato:\n{p}")
+                QMessageBox.information(self, tr("spreadsheet.export_pdf_title"), f"PDF esportato:\n{p}")
             else:
-                QMessageBox.warning(self, "Esporta come PDF", f"Il PDF sembra vuoto o non creato:\n{p}")
+                QMessageBox.warning(self, tr("spreadsheet.export_pdf_title"), f"Il PDF sembra vuoto o non creato:\n{p}")
         except Exception as exc:
-            QMessageBox.critical(self, "Esporta come PDF", str(exc))
+            QMessageBox.critical(self, tr("spreadsheet.export_pdf_title"), str(exc))
 
     # ── Conversione testo ─────────────────────────────────────────────────────
 
@@ -2539,17 +2516,17 @@ class SpreadsheetWidget(QWidget):
         dlg.setModal(True)
         dlg.setWindowTitle(title)
         v = QVBoxLayout(dlg)
-        v.addWidget(QLabel("Quante righe vuoi esportare?"))
+        v.addWidget(QLabel(tr("spreadsheet.export_rows_question")))
         # "Prime N righe" è la scelta di DEFAULT (con N preimpostato), mentre
         # "Tutte le righe" non mostra alcun numero ed esporta l'intero set.
-        r_n = QRadioButton("Prime N righe:")
+        r_n = QRadioButton(tr("spreadsheet.export_first_n"))
         r_n.setChecked(True)
         spin = QSpinBox()
         spin.setRange(1, max(1, total))
         spin.setValue(min(100, total))
         spin.setEnabled(True)
         r_n.toggled.connect(spin.setEnabled)
-        r_all = QRadioButton("Tutte le righe")
+        r_all = QRadioButton(tr("spreadsheet.export_all_rows"))
         row = QHBoxLayout()
         row.addWidget(r_n)
         row.addWidget(spin)

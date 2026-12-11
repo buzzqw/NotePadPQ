@@ -217,10 +217,52 @@ def wikilink_at(text: str, position: int) -> WikiLink | None:
     return None
 
 
+def _within(path: Path, roots_resolved: list[Path]) -> Path | None:
+    """Restituisce `path` risolto se è dentro una delle root, altrimenti None.
+
+    Senza questo controllo un wikilink ``[[../../x]]`` (o un path assoluto)
+    in un .md scaricato risolve fuori dal workspace: un click aprirebbe un
+    file arbitrario."""
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return None
+    for root in roots_resolved:
+        try:
+            if resolved.is_relative_to(root):
+                return resolved
+        except ValueError:
+            continue
+    return None
+
+
+def _workspace_name_map(root: Path) -> dict[str, Path]:
+    """Mappa nome/stem (casefold) -> path per i Markdown sotto `root`.
+
+    Costruirla una volta per tutti i link costa un singolo rglob, invece
+    di riscansionare l'intero workspace per ogni wikilink."""
+    out: dict[str, Path] = {}
+    try:
+        for candidate in root.rglob("*"):
+            try:
+                if not candidate.is_file() or candidate.suffix.casefold() not in {".md", ".markdown"}:
+                    continue
+            except OSError:
+                continue
+            if ".git" in candidate.parts or "node_modules" in candidate.parts:
+                continue
+            out.setdefault(candidate.name.casefold(), candidate.resolve())
+            out.setdefault(candidate.stem.casefold(), candidate.resolve())
+    except OSError:
+        pass
+    return out
+
+
 def resolve_wikilink_target(
     target: str,
     current_file: Path | None,
     workspace_root: Path | None = None,
+    _name_map: dict[str, Path] | None = None,
 ) -> Path | None:
     """Resolve a wikilink using the current folder, workspace, then filename."""
     clean = target.strip().split("#", 1)[0].strip()
@@ -228,6 +270,12 @@ def resolve_wikilink_target(
         return None
     candidates: list[Path] = []
     roots = [p for p in (current_file.parent if current_file else None, workspace_root) if p]
+    roots_resolved: list[Path] = []
+    for r in roots:
+        try:
+            roots_resolved.append(r.resolve())
+        except OSError:
+            continue
     raw = Path(clean)
     for root in roots:
         candidates.append(root / raw)
@@ -236,7 +284,9 @@ def resolve_wikilink_target(
     for candidate in candidates:
         try:
             if candidate.is_file():
-                return candidate.resolve()
+                hit = _within(candidate, roots_resolved)
+                if hit is not None:
+                    return hit
         except OSError:
             continue
 
@@ -244,16 +294,10 @@ def resolve_wikilink_target(
     if root and root.is_dir():
         wanted = raw.name.casefold()
         wanted_stem = raw.stem.casefold()
-        try:
-            for candidate in root.rglob("*"):
-                if not candidate.is_file() or candidate.suffix.casefold() not in {".md", ".markdown"}:
-                    continue
-                if ".git" in candidate.parts or "node_modules" in candidate.parts:
-                    continue
-                if candidate.name.casefold() == wanted or candidate.stem.casefold() == wanted_stem:
-                    return candidate.resolve()
-        except OSError:
-            pass
+        name_map = _name_map if _name_map is not None else _workspace_name_map(root)
+        hit = name_map.get(wanted) or name_map.get(wanted_stem)
+        if hit is not None:
+            return _within(hit, roots_resolved) if roots_resolved else hit
     return None
 
 
@@ -262,6 +306,10 @@ def find_backlinks(
 ) -> list[Path]:
     """Find Markdown files containing a wikilink resolving to ``target``."""
     target_resolved = target.resolve()
+    root = workspace_root or target.parent
+    # Una sola scansione del workspace per tutti i link (prima: un rglob
+    # per ogni wikilink di ogni file, sul thread chiamante).
+    name_map = _workspace_name_map(root) if root.is_dir() else {}
     result: list[Path] = []
     for path in files:
         try:
@@ -269,8 +317,7 @@ def find_backlinks(
                 continue
             text = path.read_text(encoding="utf-8", errors="replace")
             for link in extract_wikilinks(text):
-                root = workspace_root or target.parent
-                if resolve_wikilink_target(link.target, path, root) == target_resolved:
+                if resolve_wikilink_target(link.target, path, root, _name_map=name_map) == target_resolved:
                     result.append(path)
                     break
         except OSError:

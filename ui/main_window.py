@@ -623,7 +623,25 @@ class MainWindow(QMainWindow):
         else:
             name = f"{source.stem}.{source_id}.autosave{suffix}.bak"
         destination = backup_dir / name
+        # Skippa se il contenuto non è cambiato dall'ultimo backup scritto
+        # (revision+length, senza copiare/encodare l'intero documento): col
+        # timer periodico si riscrivevano copie identiche a ogni tick.
+        try:
+            _state = (editor.document_revision(), editor.length())
+        except Exception:
+            _state = None
+        _prev = getattr(editor, "_autobackup_state", None)
+        if (_state is not None and _prev is not None
+                and _prev[0] == _state
+                and not snapshot and destination.is_file()):
+            return destination
+        if (_state is not None and _prev is not None
+                and _prev[0] == _state and snapshot
+                and _prev[1] is not None and Path(_prev[1]).is_file()):
+            return Path(_prev[1])
         atomic_write_bytes(destination, self._autobackup_bytes(editor))
+        if _state is not None:
+            editor._autobackup_state = (_state, str(destination))
         if snapshot:
             self._prune_autobackups(backup_dir, source_id)
         return destination
@@ -709,8 +727,11 @@ class MainWindow(QMainWindow):
                         self.save_paged_page(editor)
                     else:
                         self._save_editor(editor, editor.file_path)
-                except Exception:
-                    pass
+                except Exception as error:
+                    # Prima: fallimento inghiottito in silenzio (l'utente
+                    # credeva che l'autosave avesse salvato). Ora: log +
+                    # messaggio statusbar.
+                    self._report_autobackup_failure(editor.file_path, error)
 
     def _setup_crash_recovery(self) -> None:
         """Snapshot periodico dei buffer senza path per il recupero dopo crash.
@@ -2286,6 +2307,55 @@ class MainWindow(QMainWindow):
 
     # ── Slot: cambio editor corrente ──────────────────────────────────────────
 
+    def _disconnect_editor_signals(self, prev) -> None:
+        """Scollega TUTTI i segnali che _on_editor_changed attacca a un editor.
+
+        Usata anche nel ramo `editor is None`: prima quel ramo scollegava
+        solo autobuild/latex-refs, e a ogni ciclo A→None→A le connessioni
+        (lambda incluse) si accumulavano duplicandosi."""
+        try:
+            prev.cursor_changed.disconnect(self._statusbar.set_cursor)
+            prev.selection_changed_info.disconnect(self._statusbar.set_selection)
+            prev.encoding_changed.disconnect(self._statusbar.set_encoding)
+            prev.line_ending_changed.disconnect(self._statusbar.set_line_ending)
+            prev.overwrite_changed.disconnect(self._statusbar.set_overwrite)
+            prev.vim_mode_changed.disconnect(self._statusbar.set_vim_mode)
+            prev.zoom_changed.disconnect(self._statusbar.set_zoom)
+        except (RuntimeError, TypeError):
+            pass
+        try:
+            prev.textChanged.disconnect(self._wg_timer.start)
+        except (RuntimeError, TypeError):
+            pass
+        try:
+            prev.cursorPositionChanged.disconnect(self._on_focus_cursor_moved)
+        except (RuntimeError, TypeError):
+            pass
+        try:
+            conn = getattr(prev, "_mw_modified_conn", None)
+            if conn is not None:
+                prev.modified_changed.disconnect(conn)
+                prev._mw_modified_conn = None
+        except (RuntimeError, TypeError):
+            pass
+        # Lambda collegate a ogni attivazione: disconnect() senza arg rimuove
+        # tutti i receiver del segnale su questo editor (sono solo nostri).
+        for signal_name in ("paste_clipboard_image_requested",
+                            "latex_image_drop_requested",
+                            "markdown_image_drop_requested"):
+            try:
+                getattr(prev, signal_name).disconnect()
+            except (RuntimeError, TypeError, AttributeError):
+                pass
+        try:
+            old_refs_handler = getattr(prev, "_mw_latex_refs_handler", None)
+            if old_refs_handler is not None:
+                prev.textChanged.disconnect(old_refs_handler)
+                prev._mw_latex_refs_handler = None
+        except (RuntimeError, TypeError):
+            pass
+        self._detach_latex_autobuild(prev)
+
     @pyqtSlot(object)
     def _on_editor_changed(self, editor: EditorWidget | None) -> None:
         """Aggiorna titolo finestra e statusbar quando cambia il tab attivo."""
@@ -2309,14 +2379,7 @@ class MainWindow(QMainWindow):
         if editor is None:
             self._update_project_watcher(None)
             if self._prev_editor is not None:
-                self._detach_latex_autobuild(self._prev_editor)
-                try:
-                    old_refs_handler = getattr(self._prev_editor, "_mw_latex_refs_handler", None)
-                    if old_refs_handler is not None:
-                        self._prev_editor.textChanged.disconnect(old_refs_handler)
-                        self._prev_editor._mw_latex_refs_handler = None
-                except (RuntimeError, TypeError):
-                    pass
+                self._disconnect_editor_signals(self._prev_editor)
                 self._prev_editor = None
             # Potrebbe essere un tab spreadsheet: mostra il suo nome nel titolo
             path = self._tab_manager.current_custom_path()
@@ -2441,55 +2504,12 @@ class MainWindow(QMainWindow):
         # dock è visibile, per non popolare il modello in background).
         self._sync_file_browser(editor)
 
-        # Scollega i segnali dell'editor precedente
+        # Scollega i segnali dell'editor precedente (anche se è lo stesso:
+        # una riattivazione dello stesso editor non deve duplicare le
+        # connessioni collegando di nuovo sotto)
         prev = self._prev_editor
-        if prev is not None and prev is not editor:
-            try:
-                prev.cursor_changed.disconnect(self._statusbar.set_cursor)
-                prev.selection_changed_info.disconnect(self._statusbar.set_selection)
-                prev.encoding_changed.disconnect(self._statusbar.set_encoding)
-                prev.line_ending_changed.disconnect(self._statusbar.set_line_ending)
-                prev.overwrite_changed.disconnect(self._statusbar.set_overwrite)
-                prev.vim_mode_changed.disconnect(self._statusbar.set_vim_mode)
-                prev.zoom_changed.disconnect(self._statusbar.set_zoom)
-            except (RuntimeError, TypeError):
-                pass
-
-            try:
-                prev.textChanged.disconnect(self._wg_timer.start)
-            except (RuntimeError, TypeError):
-                pass
-            try:
-                prev.cursorPositionChanged.disconnect(self._on_focus_cursor_moved)
-            except (RuntimeError, TypeError):
-                pass
-            try:
-                conn = getattr(prev, "_mw_modified_conn", None)
-                if conn is not None:
-                    prev.modified_changed.disconnect(conn)
-                    prev._mw_modified_conn = None
-            except (RuntimeError, TypeError):
-                pass
-            try:
-                prev.paste_clipboard_image_requested.disconnect()
-            except (RuntimeError, TypeError):
-                pass
-            try:
-                prev.latex_image_drop_requested.disconnect()
-            except (RuntimeError, TypeError, AttributeError):
-                pass
-            try:
-                prev.markdown_image_drop_requested.disconnect()
-            except (RuntimeError, TypeError, AttributeError):
-                pass
-            try:
-                old_refs_handler = getattr(prev, "_mw_latex_refs_handler", None)
-                if old_refs_handler is not None:
-                    prev.textChanged.disconnect(old_refs_handler)
-                    prev._mw_latex_refs_handler = None
-            except (RuntimeError, TypeError):
-                pass
-            self._detach_latex_autobuild(prev)
+        if prev is not None:
+            self._disconnect_editor_signals(prev)
 
         # Collega i segnali del nuovo editor allo statusbar
         editor.cursor_changed.connect(self._statusbar.set_cursor)
@@ -3236,9 +3256,11 @@ class MainWindow(QMainWindow):
                     editor._watcher.addPath(str(target))
 
         def _on_progress(pct: int) -> None:
+            # Niente processEvents qui: consegnerebbe eventi utente/timer a
+            # metà salvataggio (rientranza in un'operazione modale). Il
+            # segnale è già queued sul GUI thread: setValue basta, il
+            # ridisegno avviene al giro successivo dell'event loop modale.
             dlg.setValue(pct)
-            QApplication.processEvents(
-                QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
 
         def _on_finished(new_start: int, new_end: int) -> None:
             dlg.close()
@@ -4290,9 +4312,13 @@ class MainWindow(QMainWindow):
     def _on_minimap_editor_changed(self, editor) -> None:
         if not hasattr(self, "_minimap_dock"):
             return
-        if editor is None:
-            return
         w = self._minimap_dock.widget()
+        if editor is None:
+            # Prima: return immediato, la minimap restava puntata al vecchio
+            # editor (timer/paint su widget distrutto dopo la chiusura tab).
+            if w is not None and hasattr(w, "set_editor"):
+                w.set_editor(None)
+            return
         if w is not None and hasattr(w, "set_editor"):
             w.set_editor(editor)
         else:
@@ -5046,7 +5072,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "_statusbar"):
             self._statusbar.set_encoding(clean)
         self._update_file_type_menu(editor)
-        self.statusBar().showMessage(tr("msg.encoding_set", enc=clean), 3000)
+        self.statusBar().showMessage(tr("msg.encoding_set", encoding=clean), 3000)
 
     def action_set_line_ending(self, le: LineEnding) -> None:
         editor = self._current_editor()
@@ -5056,7 +5082,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "_statusbar"):
             self._statusbar.set_line_ending(le.label())
         self._update_file_type_menu(editor)
-        self.statusBar().showMessage(tr("msg.line_ending_set", le=le.label()), 3000)
+        self.statusBar().showMessage(tr("msg.line_ending_set", ending=le.label()), 3000)
 
     def action_clone(self) -> None:
         editor = self._current_editor()
@@ -6230,7 +6256,7 @@ class MainWindow(QMainWindow):
                 self._closing_after_save = False
                 if pending["failed"]:
                     self.statusBar().showMessage(
-                        tr("msg.file_save_error", error="Salvataggio annullato"), 5000
+                        tr("msg.file_save_error", error=tr("msg.save_cancelled")), 5000
                     )
                     return
                 self._save_session()
@@ -6697,10 +6723,21 @@ class MainWindow(QMainWindow):
         if not editor:
             self._statusbar.hide_word_goal()
             return
-        import re
-        # Evita di materializzare una lista con una voce per parola (su
-        # documenti grandi può pesare decine di MB).
-        words = sum(1 for _ in re.finditer(r"\S+", editor.text()))
+        # Cache per (editor, revisione): il conteggio su testo invariato
+        # (es. cambio del solo obiettivo) non richiede copia+regex integrali.
+        try:
+            _rev = editor.document_revision()
+        except Exception:
+            _rev = None
+        _cache = getattr(self, "_wg_word_cache", None)
+        if _cache is not None and _cache[0] is editor and _cache[1] == _rev:
+            words = _cache[2]
+        else:
+            import re
+            # Evita di materializzare una lista con una voce per parola (su
+            # documenti grandi può pesare decine di MB).
+            words = sum(1 for _ in re.finditer(r"\S+", editor.text()))
+            self._wg_word_cache = (editor, _rev, words)
         self._statusbar.set_word_goal(words, self._writing_goal)
 
     def action_writing_goal(self) -> None:

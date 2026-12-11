@@ -90,7 +90,7 @@ class _ClipboardPanel(QWidget):
         top = QHBoxLayout()
         top.addWidget(QLabel(f"Ultimi {MAX_HISTORY} elementi copiati:"))
         top.addStretch()
-        btn_clear = QPushButton("🗑 Svuota")
+        btn_clear = QPushButton(tr("plugin.clipboard_history.clear_all"))
         btn_clear.setFixedHeight(22)
         btn_clear.clicked.connect(self._clear_all)
         top.addWidget(btn_clear)
@@ -98,7 +98,7 @@ class _ClipboardPanel(QWidget):
 
         # Ricerca
         self._search = QLineEdit()
-        self._search.setPlaceholderText("Filtra cronologia…")
+        self._search.setPlaceholderText(tr("plugin.clipboard_history.filter_placeholder"))
         self._search.textChanged.connect(self._filter)
         layout.addWidget(self._search)
 
@@ -124,10 +124,10 @@ class _ClipboardPanel(QWidget):
 
         # Barra bassa
         bot = QHBoxLayout()
-        self._count_label = QLabel("0 elementi")
+        self._count_label = QLabel(tr("plugin.clipboard_history.zero_items"))
         self._count_label.setStyleSheet("font-size: 11px; color: #888;")
         bot.addWidget(self._count_label, 1)
-        btn_paste = QPushButton("Incolla selezionato")
+        btn_paste = QPushButton(tr("plugin.clipboard_history.paste_selected"))
         btn_paste.setFixedHeight(24)
         btn_paste.clicked.connect(self._paste_selected)
         bot.addWidget(btn_paste)

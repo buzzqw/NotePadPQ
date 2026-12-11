@@ -176,14 +176,23 @@ class MarkdownSupport:
         con uno sfondo tenue tramite INDICATOR_YAML_FM.
         """
         total = editor.lines()
+        old_end_line = getattr(editor, "_md_yaml_fm_end_line", None)
         end_line = None
         if total >= 2 and editor.text(0).strip() == "---":
-            for i in range(1, min(total, 100)):
-                if editor.text(i).strip() == "---":
-                    end_line = i
-                    break
+            # Verifica economica: se il delimitatore di chiusura cachato è
+            # ancora lì, niente scansione delle 100 righe a ogni keystroke.
+            # (Un "---" inserito DENTRO il front matter verrà rilevato solo
+            # quando cambiano riga 0/dimensione: tradeoff accettato, l'evidenziazione
+            # è solo decorativa.)
+            if (old_end_line is not None and old_end_line < total
+                    and editor.text(old_end_line).strip() == "---"):
+                end_line = old_end_line
+            else:
+                for i in range(1, min(total, 100)):
+                    if editor.text(i).strip() == "---":
+                        end_line = i
+                        break
 
-        old_end_line = getattr(editor, "_md_yaml_fm_end_line", None)
         if end_line == old_end_line:
             return
         # Il front matter e' confinato alle prime 100 righe: non cancellare
@@ -236,12 +245,25 @@ class MarkdownSupport:
             para_end += 1
 
         current_range = (para_start, para_end)
-        if current_range == getattr(editor, "_paragraph_focus_range", None):
+        old_range = getattr(editor, "_paragraph_focus_range", None)
+        if current_range == old_range:
             return
         editor._paragraph_focus_range = current_range
 
-        # Cancella tutto e poi attenua fuori dal paragrafo
-        editor.clearIndicatorRange(0, 0, total, 0, indicator)
+        # Cancella SOLO i segmenti attenuati in precedenza (non l'intero
+        # documento a ogni mossa del cursore). Prima applicazione: clear
+        # completo per pulire eventuali residui.
+        if old_range is None:
+            editor.clearIndicatorRange(0, 0, total, 0, indicator)
+        else:
+            old_start, old_end = old_range
+            if old_start > 0:
+                editor.clearIndicatorRange(
+                    0, 0, min(old_start, total - 1), 0, indicator)
+            if old_end < total - 1:
+                _llen = len(editor.text(total - 1).rstrip("\r\n"))
+                editor.clearIndicatorRange(
+                    min(old_end + 1, total - 1), 0, total - 1, _llen, indicator)
 
         if para_start > 0:
             editor.fillIndicatorRange(0, 0, para_start, 0, indicator)

@@ -133,5 +133,15 @@ def safe_webview(parent: QWidget | None = None) -> QWebEngineView | None:
     """
     if not gl_available():
         return None
-    from PyQt6.QtWebEngineWidgets import QWebEngineView
-    return QWebEngineView(parent) if parent is not None else QWebEngineView()
+    try:
+        from PyQt6.QtWebEngineWidgets import QWebEngineView
+    except Exception:
+        # ImportError tipico: AA_ShareOpenGLContexts non impostato prima di
+        # QApplication (contesti embedded/test). Non deve MAI propagarsi:
+        # chiamato da slot Qt (es. visibilityChanged) farebbe abortire
+        # l'intera applicazione via qFatal di PyQt.
+        return None
+    try:
+        return QWebEngineView(parent) if parent is not None else QWebEngineView()
+    except Exception:
+        return None

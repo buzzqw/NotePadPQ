@@ -129,7 +129,7 @@ class SyncTeX:
     def pdf_to_tex(self, page: int, x: float, y: float) -> dict | None:
         """
         Dato pagina e coordinate nel PDF, restituisce file e riga nel sorgente.
-        Ritorna: {"file": str, "line": int} oppure None.
+        Ritorna: {"file": str, "line": int, "column": int} oppure None.
         """
         if not self.has_synctex_file():
             return None
@@ -161,6 +161,13 @@ class SyncTeX:
             elif line.startswith("Line:"):
                 try:
                     result["line"] = int(line.split(":")[1].strip())
+                except ValueError:
+                    pass
+            elif line.startswith("Column:"):
+                # SyncTeX moderno lo riporta: è la base del word-level
+                # reverse search (parità TeXstudio).
+                try:
+                    result["column"] = int(line.split(":")[1].strip())
                 except ValueError:
                     pass
         return result if "line" in result else None

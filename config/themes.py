@@ -1167,13 +1167,14 @@ class ThemeManager(QObject):
         editor.setStyleSheet(f"""
 QScrollBar:vertical {{
     background: {bg_hex};
-    width: 10px;
+    width: 14px;
     margin: 0;
 }}
 QScrollBar::handle:vertical {{
     background: {sb_handle};
     min-height: 24px;
-    border-radius: 5px;
+    border: none;
+    border-radius: 7px;
 }}
 QScrollBar::handle:vertical:hover {{
     background: {sb_handle};
@@ -1184,13 +1185,14 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
 }}
 QScrollBar:horizontal {{
     background: {bg_hex};
-    height: 10px;
+    height: 14px;
     margin: 0;
 }}
 QScrollBar::handle:horizontal {{
     background: {sb_handle};
     min-width: 24px;
-    border-radius: 5px;
+    border: none;
+    border-radius: 7px;
 }}
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
     width: 0px;

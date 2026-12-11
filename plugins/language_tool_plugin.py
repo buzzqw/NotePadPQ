@@ -39,6 +39,7 @@ from config.settings import Settings
 from core.lazy_import import LazyModule
 from core.qt_thread import SafeQThread
 from editor.editor_widget import INDICATOR_LANGUAGETOOL
+from i18n.i18n import tr
 from plugins.base_plugin import BasePlugin
 
 urllib = LazyModule("urllib")
@@ -361,13 +362,13 @@ class _LanguageToolPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        self._status = QLabel("LanguageTool non attivo")
+        self._status = QLabel(tr("plugin.language_tool.not_active"))
         self._status.setWordWrap(True)
         layout.addWidget(self._status)
         self._list = QListWidget()
         self._list.itemActivated.connect(self._on_item_activated)
         layout.addWidget(self._list, 1)
-        hint = QLabel("Doppio clic su un risultato per raggiungerlo nel testo.")
+        hint = QLabel(tr("plugin.language_tool.double_click_hint"))
         hint.setStyleSheet("color: gray; font-size: 10px;")
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -405,25 +406,25 @@ class _LanguageToolPanel(QWidget):
 class _SettingsDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("LanguageTool locale - Impostazioni")
+        self.setWindowTitle(tr("plugin.language_tool.local_settings_title"))
         self.setMinimumWidth(620)
         settings = Settings.instance()
         layout = QVBoxLayout(self)
         form = QFormLayout()
 
         self._endpoint = QLineEdit(settings.get("languagetool/endpoint", _DEFAULT_ENDPOINT))
-        self._endpoint.setToolTip("Endpoint HTTP del server LanguageTool, normalmente su localhost.")
+        self._endpoint.setToolTip(tr("plugin.language_tool.endpoint_tooltip"))
         form.addRow("Endpoint:", self._endpoint)
 
         self._command = QLineEdit(settings.get("languagetool/command", _DEFAULT_COMMAND))
-        self._command.setToolTip("Comando per avviare LanguageTool, ad esempio languagetool.")
+        self._command.setToolTip(tr("plugin.language_tool.command_tooltip"))
         form.addRow("Comando:", self._command)
 
         self._language = QLineEdit(settings.get("languagetool/language", _DEFAULT_LANGUAGE))
         self._language.setPlaceholderText("it, en-US, de-DE oppure auto")
         form.addRow("Lingua:", self._language)
 
-        self._auto_start = QCheckBox("Avvia automaticamente il server se non e' gia' attivo")
+        self._auto_start = QCheckBox(tr("plugin.language_tool.auto_start"))
         self._auto_start.setChecked(settings.get("languagetool/auto_start", True))
         form.addRow("Server:", self._auto_start)
 
@@ -432,8 +433,7 @@ class _SettingsDialog(QDialog):
         layout.addLayout(form)
 
         note = QLabel(
-            "Il plugin usa LanguageTool Standalone in locale. Per evitare di inviare "
-            "dati fuori dal computer, usare un endpoint 127.0.0.1 o localhost."
+            tr("plugin.language_tool.local_only_note")
         )
         note.setWordWrap(True)
         note.setStyleSheet("color: gray;")
@@ -450,12 +450,12 @@ class _SettingsDialog(QDialog):
         endpoint = self._endpoint.text().strip()
         parsed = urllib.parse.urlparse(endpoint)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            QMessageBox.warning(self, "LanguageTool", "Endpoint HTTP non valido.")
+            QMessageBox.warning(self, tr("plugin.language_tool.title"), tr("plugin.language_tool.invalid_endpoint"))
             return
         try:
             max_chars = max(1000, min(1_000_000, int(self._max_chars.text().strip())))
         except ValueError:
-            QMessageBox.warning(self, "LanguageTool", "Il limite caratteri deve essere numerico.")
+            QMessageBox.warning(self, tr("plugin.language_tool.title"), tr("plugin.language_tool.char_limit_numeric"))
             return
         settings = Settings.instance()
         settings.set("languagetool/endpoint", endpoint)
@@ -509,18 +509,18 @@ class LanguageToolPlugin(BasePlugin):
         plugins_menu = main_window._menus.get("plugins")
         if plugins_menu is not None:
             from PyQt6.QtWidgets import QMenu
-            submenu = QMenu("LanguageTool locale", plugins_menu)
-            self._action_enabled = QAction("Attiva controllo LanguageTool", submenu)
+            submenu = QMenu(tr("plugin.language_tool.local_title"), plugins_menu)
+            self._action_enabled = QAction(tr("plugin.language_tool.enable_check"), submenu)
             self._action_enabled.setCheckable(True)
             self._action_enabled.setChecked(Settings.instance().get("languagetool/enabled", False))
             self._action_enabled.triggered.connect(self._toggle_enabled)
             submenu.addAction(self._action_enabled)
 
-            self._action_check = QAction("Controlla documento corrente", submenu)
+            self._action_check = QAction(tr("plugin.language_tool.check_current"), submenu)
             self._action_check.triggered.connect(self._manual_check)
             submenu.addAction(self._action_check)
 
-            self._action_settings = QAction("Impostazioni...", submenu)
+            self._action_settings = QAction(tr("plugin.language_tool.settings_menu"), submenu)
             self._action_settings.triggered.connect(self._open_settings)
             submenu.addAction(self._action_settings)
 

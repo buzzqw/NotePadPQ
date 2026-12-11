@@ -35,4 +35,6 @@ class AICopyTest(unittest.TestCase):
         _AIPanel._copy_last_response(panel)
 
         self.assertEqual(QApplication.clipboard().text(), markdown)
-        panel._status.setText.assert_called_once_with("✓ Risposta copiata negli appunti")
+        # La chiave ai_response_copied ora esiste in en.json (prima vinceva il
+        # default italiano hardcoded nel codice): nel test la lingua è en.
+        panel._status.setText.assert_called_once_with("✓ Response copied to clipboard")

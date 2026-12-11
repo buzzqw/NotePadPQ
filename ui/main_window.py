@@ -630,7 +630,11 @@ class MainWindow(QMainWindow):
             _state = (editor.document_revision(), editor.length())
         except Exception:
             _state = None
-        _prev = getattr(editor, "_autobackup_state", None)
+        _kind = "snap" if snapshot else "auto"
+        _states = getattr(editor, "_autobackup_states", None)
+        if _states is None:
+            _states = editor._autobackup_states = {}
+        _prev = _states.get(_kind)
         if (_state is not None and _prev is not None
                 and _prev[0] == _state
                 and not snapshot and destination.is_file()):
@@ -641,7 +645,7 @@ class MainWindow(QMainWindow):
             return Path(_prev[1])
         atomic_write_bytes(destination, self._autobackup_bytes(editor))
         if _state is not None:
-            editor._autobackup_state = (_state, str(destination))
+            _states[_kind] = (_state, str(destination))
         if snapshot:
             self._prune_autobackups(backup_dir, source_id)
         return destination
@@ -664,6 +668,19 @@ class MainWindow(QMainWindow):
             return
         try:
             self._write_autobackup(editor, snapshot=False)
+        except (LookupError, OSError, UnicodeError) as error:
+            self._report_autobackup_failure(editor.file_path, error)
+
+    def _snapshot_on_save(self, editor) -> None:
+        """Snapshot con timestamp a ogni salvataggio (alimenta la timeline
+        della cronologia locale), se l'autobackup è abilitato."""
+        if not editor.file_path or getattr(editor, "_paged_doc", None) is not None:
+            return
+        from config.settings import Settings
+        if not Settings.instance().get("file/autobackup_enabled", False):
+            return
+        try:
+            self._write_autobackup(editor, snapshot=True)
         except (LookupError, OSError, UnicodeError) as error:
             self._report_autobackup_failure(editor.file_path, error)
 
@@ -1307,6 +1324,7 @@ class MainWindow(QMainWindow):
 
         self._sep(m)
         m.addAction(self._act("reload",         "Shift+Ctrl+R", self.action_reload))
+        m.addAction(self._act("local_history",  "", self.action_local_history))
         m.addAction(self._act("diff_vs_saved",  "",             self.action_diff_vs_saved))
 
         # Ripristina come — submenu
@@ -3400,6 +3418,7 @@ class MainWindow(QMainWindow):
                         self._update_recent(path)
                         self._notify_plugins_file_saved(path)
                         self._autosave_file_to_backup(editor)
+                        self._snapshot_on_save(editor)
                         if settings.get("build/trigger_on_save", False):
                             QTimer.singleShot(50, lambda: self._trigger_build_on_save(editor))
                         if getattr(editor, "_ftp_remote_path", None):
@@ -3465,6 +3484,7 @@ class MainWindow(QMainWindow):
             self._update_recent(path)
             self._notify_plugins_file_saved(path)
             self._autosave_file_to_backup(editor)
+            self._snapshot_on_save(editor)
 
             # Build-on-save: trigger build automatico al salvataggio
             from config.settings import Settings
@@ -3553,6 +3573,22 @@ class MainWindow(QMainWindow):
             if reply != QMessageBox.StandardButton.Yes:
                 return
         self._reload_editor(editor)
+
+    def action_local_history(self) -> None:
+        """Mostra la timeline degli snapshot locali del file corrente."""
+        editor = self._current_editor()
+        if not editor or not editor.file_path:
+            self.statusBar().showMessage(
+                tr("local_history.no_file", default="No file to show history for."))
+            return
+        from ui.local_history_dialog import LocalHistoryDialog
+        dlg = LocalHistoryDialog(
+            self, editor.file_path, self._get_backup_dir(),
+            self._autobackup_source_id(editor.file_path))
+        dlg.exec()
+        if dlg.selected_snapshot is not None:
+            # Il file è già stato riscritto dal dialogo: ricarica il tab.
+            self._reload_editor(editor)
 
     def _reload_editor(self, editor: EditorWidget,
                        on_loaded=None) -> bool:

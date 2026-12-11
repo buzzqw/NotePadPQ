@@ -333,7 +333,8 @@
     "cancel": "Annulla",
     "markdown_mermaid": "Inserisci diagramma Mermaid",
     "markdown_mermaid_validate": "Valida diagrammi Mermaid",
-    "paged_tab_disabled_tooltip": "Non disponibile per file di grandi dimensioni in modalità paginata"
+    "paged_tab_disabled_tooltip": "Non disponibile per file di grandi dimensioni in modalità paginata",
+    "local_history": "Cronologia locale…"
   },
   "color": {
     "red": "Rosso",
@@ -1369,6 +1370,25 @@
       "enable_check": "Attiva controllo LanguageTool",
       "check_current": "Controlla documento corrente",
       "settings_menu": "Impostazioni..."
+    },
+    "bib_editor": {
+      "title": "Editor BibTeX",
+      "col_key": "Chiave",
+      "col_type": "Tipo",
+      "col_author": "Autore",
+      "col_title": "Titolo",
+      "col_year": "Anno",
+      "col_venue": "Rivista / Libro",
+      "col_doi": "DOI",
+      "col_url": "URL",
+      "add": "Aggiungi voce",
+      "delete": "Elimina voce",
+      "save": "Salva",
+      "close": "Chiudi",
+      "unsaved": "Modifiche non salvate. Salvare prima di chiudere?",
+      "save_error": "Salvataggio non riuscito: {error}",
+      "choose_file": "File bibliografico:",
+      "bib_filter": "Bibliografia (*.bib);;Tutti i file (*)"
     }
   },
   "db": {
@@ -1939,7 +1959,9 @@
     "preset_disabled": "(disabilitato)",
     "goto_line": "Vai alla riga",
     "refresh": "Aggiorna lista",
-    "truncated": "(primi {count})"
+    "truncated": "(primi {count})",
+    "move_section_up": "Sposta sezione su",
+    "move_section_down": "Sposta sezione giù"
   },
   "lsp_panel": {
     "no_problems": "Nessun problema rilevato",
@@ -2445,7 +2467,8 @@
     "references_panel": "Riferimenti globali",
     "symbol_palette": "Palette simboli LaTeX…",
     "toolchain": "Verifica toolchain…",
-    "wizard": "Assistente tabelle/equazioni/ambienti…"
+    "wizard": "Assistente tabelle/equazioni/ambienti…",
+    "bib_editor": "Editor BibTeX…"
   },
   "latex_toolbar": {
     "part": "parte",
@@ -2670,5 +2693,14 @@
     "specify_command": "Specifica un comando dopo :!.",
     "run_shell_title": "Esegui comando shell",
     "run_in_folder": "Eseguire nella cartella del file corrente?\n\n{command}"
+  },
+  "local_history": {
+    "title": "Cronologia locale",
+    "for_file": "Snapshot di: {name}",
+    "empty": "Nessuno snapshot ancora. Abilita il backup automatico (Impostazioni → File) — ogni salvataggio ne crea uno.",
+    "restore": "Ripristina questo snapshot",
+    "restore_title": "Ripristina snapshot",
+    "restore_confirm": "Sostituire {name} con lo snapshot del {when}?\nIl contenuto corrente sarà conservato come nuovo snapshot.",
+    "no_file": "Nessun file di cui mostrare la cronologia."
   }
 }

@@ -814,6 +814,11 @@ class EditorWidget(QsciScintilla):
         # SCN_DWELLEND di Scintilla non scatta sempre (es. il mouse esce dal
         # widget senza un move interno, o la finestra perde il focus), quindi
         # il popup andrebbe chiuso comunque dopo un tempo massimo.
+        # Preview formula inline al cursore (debounce dopo la pausa di digitazione)
+        self._inline_math_timer = QTimer(self)
+        self._inline_math_timer.setSingleShot(True)
+        self._inline_math_timer.setInterval(700)
+        self._inline_math_timer.timeout.connect(self._show_inline_math_preview)
         self._hover_popup_timer = QTimer(self)
         self._hover_popup_timer.setSingleShot(True)
         self._hover_popup_timer.setInterval(8000)
@@ -1266,6 +1271,7 @@ class EditorWidget(QsciScintilla):
             self._hide_user_list_popup()
         self._on_cursor_changed(line, col)
         self._apply_typewriter_scroll(line, col)
+        self._arm_inline_math_preview()
         self._on_cursor_env_rename(line, col)
         self._smart_hl_timer.start()
 
@@ -3919,6 +3925,59 @@ class EditorWidget(QsciScintilla):
         """Risolve un riferimento immagine per l'hover (vedi _resolve_hover_image_path)."""
         return _resolve_hover_image_path(reference, self.file_path, self.text())
 
+    def _math_formula_at(self, line_idx: int, relative_pos: int):
+        """Formula grezza del blocco matematico attorno a (riga, colonna), o None."""
+        try:
+            from core.latex_math import extract_math_block
+            first_line = max(0, line_idx - 30)
+            last_line = min(self.lines(), line_idx + 31)
+            # extract_math_block si aspetta righe SENZA terminatore (fa join
+            # con \n): editor.text(i) include il \n finale, che altrimenti
+            # sfalserebbe righe/offset e la formula inline non verrebbe trovata.
+            window = [self.text(i).rstrip("\r\n")
+                      for i in range(first_line, last_line)]
+            block = extract_math_block(window, line_idx - first_line, relative_pos)
+        except Exception:
+            return None
+        return block.formula if block is not None else None
+
+    def _arm_inline_math_preview(self) -> None:
+        """Riama il debounce della preview formula inline a ogni mossa cursore."""
+        try:
+            from config.settings import Settings
+            if not Settings.instance().get("editor/inline_math_preview", True):
+                self._inline_math_timer.stop()
+                return
+        except Exception:
+            pass
+        lang = getattr(self, "_current_language", "").lower()
+        if not ("latex" in lang or "tex" in lang or "markdown" in lang):
+            self._inline_math_timer.stop()
+            return
+        self._hide_hover_popup()
+        self._inline_math_timer.start()
+
+    def _show_inline_math_preview(self) -> None:
+        """Mostra la formula renderizzata sotto la riga del cursore (se in math)."""
+        line, col = self.getCursorPosition()
+        raw = self._math_formula_at(line, col)
+        if not raw:
+            return
+        try:
+            x = int(self.SendScintilla(
+                QsciScintilla.SCI_POINTXFROMPOSITION, line, col))
+            y = int(self.SendScintilla(
+                QsciScintilla.SCI_POINTYFROMPOSITION, line))
+        except Exception:
+            return
+        color = self.palette().color(self.foregroundRole()).name()
+        snapshot = self.text() if self.length() < 1_000_000 else ""
+        self._start_hover_render(
+            "math_resolve",
+            (raw, str(self.file_path) if self.file_path else None,
+             snapshot, color),
+            x, y + 16)
+
     def _on_dwell_start(self, position: int, x: int, y: int) -> None:
         """Il mouse è fermo su una posizione, mostra l'immagine o l'equazione renderizzata."""
         if position < 0:
@@ -3975,24 +4034,17 @@ class EditorWidget(QsciScintilla):
         # possono attraversare più righe (\[...\], equation, align...). In caso
         # di errore resta il vecchio estrattore a riga singola.
         try:
-            from core.latex_math import extract_math_block
-            first_line = max(0, line_idx - 30)
-            last_line = min(self.lines(), line_idx + 31)
-            window = [
-                self.text(index)
-                for index in range(first_line, last_line)
-            ]
-            block = extract_math_block(
-                window, line_idx - first_line, relative_pos)
+            raw_formula = self._math_formula_at(line_idx, relative_pos)
             formula_text = None
-            if block is not None:
+            if raw_formula is not None:
+                block_formula = raw_formula
                 # Macro di progetto raccolte nel worker (math_resolve):
                 # qui solo l'estrazione del blocco dalla finestra locale.
                 color = self.palette().color(self.foregroundRole()).name()
                 snapshot = self.text() if self.length() < 1_000_000 else ""
                 self._start_hover_render(
                     "math_resolve",
-                    (block.formula,
+                    (block_formula,
                      str(self.file_path) if self.file_path else None,
                      snapshot, color),
                     x, y)

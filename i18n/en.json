@@ -333,7 +333,8 @@
     "cancel": "Cancel",
     "markdown_mermaid": "Insert Mermaid diagram",
     "markdown_mermaid_validate": "Validate Mermaid diagrams",
-    "paged_tab_disabled_tooltip": "Not available for large files in paged mode"
+    "paged_tab_disabled_tooltip": "Not available for large files in paged mode",
+    "local_history": "Local history…"
   },
   "color": {
     "red": "Red",
@@ -1369,6 +1370,25 @@
       "enable_check": "Enable LanguageTool checking",
       "check_current": "Check current document",
       "settings_menu": "Settings..."
+    },
+    "bib_editor": {
+      "title": "BibTeX editor",
+      "col_key": "Key",
+      "col_type": "Type",
+      "col_author": "Author",
+      "col_title": "Title",
+      "col_year": "Year",
+      "col_venue": "Journal / Booktitle",
+      "col_doi": "DOI",
+      "col_url": "URL",
+      "add": "Add entry",
+      "delete": "Delete entry",
+      "save": "Save",
+      "close": "Close",
+      "unsaved": "Unsaved changes. Save before closing?",
+      "save_error": "Save failed: {error}",
+      "choose_file": "Bibliography file:",
+      "bib_filter": "Bibliography (*.bib);;All files (*)"
     }
   },
   "db": {
@@ -1939,7 +1959,9 @@
     "preset_disabled": "(disabled)",
     "goto_line": "Go to line",
     "refresh": "Refresh list",
-    "truncated": "(first {count} shown)"
+    "truncated": "(first {count} shown)",
+    "move_section_up": "Move section up",
+    "move_section_down": "Move section down"
   },
   "lsp_panel": {
     "no_problems": "No problems detected",
@@ -2444,7 +2466,8 @@
     "references_panel": "Global references",
     "symbol_palette": "LaTeX symbol palette…",
     "toolchain": "Check toolchain…",
-    "wizard": "Tables/equations/environments wizard…"
+    "wizard": "Tables/equations/environments wizard…",
+    "bib_editor": "BibTeX editor…"
   },
   "latex_toolbar": {
     "part": "part",
@@ -2669,5 +2692,14 @@
     "specify_command": "Type a command after :!.",
     "run_shell_title": "Run shell command",
     "run_in_folder": "Run in the current file's folder?\n\n{command}"
+  },
+  "local_history": {
+    "title": "Local history",
+    "for_file": "Snapshots of: {name}",
+    "empty": "No snapshots yet. Enable automatic backup (Settings → Files) — every save stores one here.",
+    "restore": "Restore this snapshot",
+    "restore_title": "Restore snapshot",
+    "restore_confirm": "Replace {name} with the snapshot from {when}?\nThe current content will be preserved as a new snapshot.",
+    "no_file": "No file to show history for."
   }
 }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
 
 _ENTRY_HEADER_RE = re.compile(r"@([A-Za-z][\w-]*)\s*([{(])")
 
@@ -221,9 +222,146 @@ def parse_bibtex_entries(text: str) -> dict[str, dict[str, str]]:
     return entries
 
 
+
+
+# ─── Editor: parsing completo con span roundtrip ─────────────────────────────
+
+
+
+def _blank_bib_comments(text: str) -> str:
+    """Come _strip_bib_comments ma sostituisce i commenti con spazi.
+
+    Stessa lunghezza dell'originale: gli span delle entry nel testo
+    "blankato" sono validi anche nell'originale (commenti preservati)."""
+    if not text:
+        return ""
+    out: list[str] = []
+    depth = 0
+    in_quote = False
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char == "\\" and index + 1 < length:
+            out.append(text[index:index + 2])
+            index += 2
+            continue
+        if char == '"':
+            in_quote = not in_quote
+        elif not in_quote:
+            if char == "{":
+                depth += 1
+            elif char == "}" and depth:
+                depth -= 1
+            elif char == "%" and depth == 0:
+                newline = text.find("\n", index)
+                end = length if newline < 0 else newline
+                out.append(" " * (end - index))
+                index = end
+                continue
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
+@dataclass
+class BibEntry:
+    """Una voce BibTeX con span nel testo sorgente (per salvataggi mirati)."""
+
+    key: str
+    entry_type: str
+    fields: dict[str, str] = field(default_factory=dict)
+    start: int = -1   # offset in text (blankato == originale)
+    end: int = -1     # offset fine (dopo la graffa di chiusura)
+
+    @property
+    def venue(self) -> str:
+        for name in ("journal", "booktitle", "publisher"):
+            if self.fields.get(name):
+                return self.fields[name]
+        return ""
+
+    def serialize(self) -> str:
+        lines = [f"@{self.entry_type}{{{self.key},"]
+        for name, value in self.fields.items():
+            if value:
+                lines.append(f"  {name} = {{{value}}},")
+        lines.append("}")
+        return "\n".join(lines)
+
+
+def parse_bibtex_entries_full(text: str) -> list[BibEntry]:
+    """Tutte le voci (tipi non commento/preamble/string) con campi e span."""
+    blanked = _blank_bib_comments(text)
+    ignored = {"comment", "preamble", "string"}
+    entries: list[BibEntry] = []
+    pos = 0
+    while True:
+        match = _ENTRY_HEADER_RE.search(blanked, pos)
+        if match is None:
+            break
+        end = find_bibtex_entry_end(blanked, match.end() - 1, match.group(2))
+        if end is None:
+            nxt = blanked.find("\n@", match.end())
+            if nxt == -1:
+                break
+            pos = nxt + 1
+            continue
+        entry_type = match.group(1).casefold()
+        parts = split_bibtex_items(blanked[match.end():end])
+        span_end = end + 1
+        if entry_type not in ignored and parts and parts[0].strip():
+            fields: dict[str, str] = {}
+            for part in parts[1:]:
+                if "=" not in part:
+                    continue
+                name, value = part.split("=", 1)
+                name = name.strip().casefold()
+                if name:
+                    fields[name] = _clean_bib_value(value)
+            entries.append(BibEntry(
+                key=parts[0].strip().rstrip(","),
+                entry_type=entry_type,
+                fields=fields,
+                start=match.start(),
+                end=span_end,
+            ))
+        pos = span_end
+    return entries
+
+
+def replace_bib_entries(text: str, entries: list[BibEntry],
+                        deleted_spans: list[tuple[int, int]] | None = None) -> str:
+    """Ricostruisce il testo sostituendo gli span delle voci serializzate.
+
+    Gli span si riferiscono al testo originale (i commenti sono blankati
+    solo per il parsing, mai rimossi): testo fuori dalle voci (commenti,
+    @string, spaziature) resta intatto. Le voci con start=-1 (nuove)
+    vengono accodate in fondo."""
+    result = text
+    spans: list[tuple[int, int, str]] = []
+    for e in entries:
+        if e.start >= 0:
+            spans.append((e.start, e.end, e.serialize()))
+    for s, e_ in (deleted_spans or []):
+        spans.append((s, e_, ""))
+    for s, e_, replacement in sorted(spans, key=lambda x: x[0], reverse=True):
+        result = result[:s] + replacement + result[e_:]
+    new_entries = [e for e in entries if e.start < 0]
+    if new_entries:
+        if not result.endswith("\n"):
+            result += "\n"
+        for e in new_entries:
+            result += "\n" + e.serialize() + "\n"
+    return result
+
+
 __all__ = [
+    "BibEntry",
     "find_bibtex_entry_end",
     "find_bibtex_keys",
     "parse_bibtex_entries",
+    "parse_bibtex_entries_full",
+    "replace_bib_entries",
     "split_bibtex_items",
 ]

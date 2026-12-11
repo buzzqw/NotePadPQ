@@ -229,19 +229,53 @@ class _PdfScrollBar(QScrollBar):
 
 
 class _ClickableLabel(QLabel):
-    """QLabel che emette clicked(x, y) quando viene cliccato."""
+    """QLabel con click (al rilascio, se non è un drag) e drag di selezione.
+
+    ``clicked(x, y)`` scatta al rilascio quando lo spostamento è < 4px
+    (prima scattava alla pressione: un drag per selezionare testo nel PDF
+    avrebbe anche fatto partire il SyncTeX inverso). ``drag_moved`` segue
+    il trascinamento, ``drag_selected`` lo chiude con il rettangolo finale.
+    """
     from PyQt6.QtCore import pyqtSignal as _sig
     clicked = _sig(int, int)
+    drag_moved = _sig(int, int, int, int)
+    drag_selected = _sig(int, int, int, int)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self._press_pos = None
+        self._dragging = False
 
     def mousePressEvent(self, event):
         from PyQt6.QtCore import Qt as _Qt
         if event.button() == _Qt.MouseButton.LeftButton:
-            self.clicked.emit(int(event.position().x()), int(event.position().y()))
+            self._press_pos = (int(event.position().x()), int(event.position().y()))
+            self._dragging = False
         super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._press_pos is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            x, y = int(event.position().x()), int(event.position().y())
+            x0, y0 = self._press_pos
+            if abs(x - x0) > 4 or abs(y - y0) > 4:
+                self._dragging = True
+            if self._dragging:
+                self.drag_moved.emit(x0, y0, x, y)
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        from PyQt6.QtCore import Qt as _Qt
+        if event.button() == _Qt.MouseButton.LeftButton and self._press_pos is not None:
+            x, y = int(event.position().x()), int(event.position().y())
+            x0, y0 = self._press_pos
+            if self._dragging:
+                self.drag_selected.emit(x0, y0, x, y)
+            else:
+                self.clicked.emit(x, y)
+            self._press_pos = None
+            self._dragging = False
+        super().mouseReleaseEvent(event)
 
 
 # ─── Preprocessore Markdown per sync bidirezionale ───────────────────────────
@@ -983,6 +1017,10 @@ class _PdfContContainer(QWidget):
         self._pages: list[_PdfVirtualPage] = []
         self._tops: list[int] = []
         self.on_page_clicked = None
+        self.on_page_drag_selected = None
+        self._sel_rect = None        # (x0, y0, x1, y1) in coordinate contenitore
+        self._press_pos = None
+        self._dragging = False
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
 
     def sizeHint(self):
@@ -1042,18 +1080,60 @@ class _PdfContContainer(QWidget):
                 line_y = page.top - self._GAP // 2 - 1
                 painter.fillRect(self._MARGIN, line_y, self.width() - 2 * self._MARGIN,
                                  1, separator)
+        if self._sel_rect is not None:
+            from PyQt6.QtGui import QColor as _QC
+            sx0, sy0, sx1, sy1 = self._sel_rect
+            painter.fillRect(sx0, sy0, sx1 - sx0, sy1 - sy0,
+                             _QC(64, 128, 255, 70))
+            painter.setPen(_QC(64, 128, 255, 200))
+            painter.drawRect(sx0, sy0, sx1 - sx0, sy1 - sy0)
         painter.end()
 
+    def clear_selection(self) -> None:
+        if self._sel_rect is not None:
+            self._sel_rect = None
+            self.update()
+
+    def _page_at(self, x: int, y: int):
+        for page in self._pages_between(y, y):
+            if (page.top <= y < page.top + page.height()
+                    and page.left <= x < page.left + page.width()):
+                return page
+        return None
+
     def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self.on_page_clicked:
-            x = int(event.position().x())
-            y = int(event.position().y())
-            for page in self._pages_between(y, y):
-                if (page.top <= y < page.top + page.height()
-                        and page.left <= x < page.left + page.width()):
-                    self.on_page_clicked(page.index, x - page.left, y - page.top)
-                    break
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press_pos = (int(event.position().x()), int(event.position().y()))
+            self._dragging = False
+            self.clear_selection()
         super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._press_pos is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            x = int(event.position().x()); y = int(event.position().y())
+            x0, y0 = self._press_pos
+            if abs(x - x0) > 4 or abs(y - y0) > 4:
+                self._dragging = True
+            if self._dragging:
+                self._sel_rect = (min(x0, x), min(y0, y), max(x0, x), max(y0, y))
+                self.update()
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._press_pos is not None:
+            x = int(event.position().x()); y = int(event.position().y())
+            x0, y0 = self._press_pos
+            page = self._page_at(x0, y0)
+            if self._dragging:
+                if page is not None and self.on_page_drag_selected:
+                    self.on_page_drag_selected(
+                        page.index, x0 - page.left, y0 - page.top,
+                        x - page.left, y - page.top)
+            elif page is not None and self.on_page_clicked:
+                self.on_page_clicked(page.index, x - page.left, y - page.top)
+            self._press_pos = None
+            self._dragging = False
+        super().mouseReleaseEvent(event)
 
 
 class PreviewPanel(QWidget):
@@ -1430,6 +1510,8 @@ class PreviewPanel(QWidget):
         self._pdf_lbl_img.setStyleSheet("background: #404040;")
         self._pdf_lbl_img.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self._pdf_lbl_img.clicked.connect(self._on_pdf_clicked)
+        self._pdf_lbl_img.drag_moved.connect(self._on_pdf_drag_moved)
+        self._pdf_lbl_img.drag_selected.connect(self._on_pdf_drag_selected)
         self._pdf_scroll.setWidget(self._pdf_lbl_img)
         pdf_vl.addWidget(self._pdf_scroll, 1)
 
@@ -1446,6 +1528,7 @@ class PreviewPanel(QWidget):
         self._pdf_scroll_cont.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self._pdf_cont_container = _PdfContContainer()
         self._pdf_cont_container.on_page_clicked = self._pdf_cont_clicked
+        self._pdf_cont_container.on_page_drag_selected = self._on_pdf_cont_drag_selected
         self._pdf_scroll_cont.setWidget(self._pdf_cont_container)
         self._pdf_scroll_cont.verticalScrollBar().valueChanged.connect(
             self._pdf_on_cont_scrollbar_changed)
@@ -2780,6 +2863,7 @@ class PreviewPanel(QWidget):
         """Avvia la rasterizzazione asincrona della pagina corrente."""
         if self._pdf_doc is None:
             return
+        self._hide_pdf_selection()
         try:
             _ = self._pdf_doc.page_count
         except (ValueError, AttributeError):
@@ -3127,6 +3211,7 @@ class PreviewPanel(QWidget):
         e poi ad ogni scroll, solo per le pagine vicine a quelle visibili."""
         if self._pdf_doc is None or not _get_fitz():
             return
+        self._hide_pdf_selection()
         self._pdf_cancel_cont_renders(invalidate=True)
         self._pdf_building = True
         try:
@@ -3185,9 +3270,12 @@ class PreviewPanel(QWidget):
         viewport_center = vp_top + vp_h / 2
         wanted = set(self._pdf_cont_priority)
         visible = set()
-        for idx, lbl in enumerate(self._pdf_cont_page_labels):
-            top = lbl.y()
-            bot = top + lbl.height()
+        # Solo le pagine nel range (bisect sulle top già ordinate del
+        # contenitore): prima si iteravano TUTTE le pagine a ogni tick.
+        for page in self._pdf_cont_container._pages_between(lo_y, hi_y):
+            idx = page.index
+            top = page.top
+            bot = top + page.height()
             if bot >= lo_y and top <= hi_y:
                 wanted.add(idx)
             if bot >= visible_lo and top <= visible_hi:
@@ -3538,13 +3626,13 @@ class PreviewPanel(QWidget):
             vp_bot = vp_top + vp_h
             best_idx     = 0
             best_overlap = -1
-            for idx, lbl in enumerate(self._pdf_cont_page_labels):
-                lbl_top = lbl.y()
-                lbl_bot = lbl_top + lbl.height()
+            for page in self._pdf_cont_container._pages_between(vp_top, vp_bot):
+                lbl_top = page.top
+                lbl_bot = lbl_top + page.height()
                 overlap = max(0, min(lbl_bot, vp_bot) - max(lbl_top, vp_top))
                 if overlap > best_overlap:
                     best_overlap = overlap
-                    best_idx     = idx
+                    best_idx     = page.index
         except RuntimeError:
             # Le label possono essere in fase di ricostruzione (rebuild dopo
             # ricompilazione/zoom): un widget già distrutto qui non deve far
@@ -3586,6 +3674,99 @@ class PreviewPanel(QWidget):
         else:
             self._pdf_lbl_synctex.setText("")
 
+    # ── Selezione testo nel PDF (drag) ───────────────────────────────────────
+
+    def _pdf_sel_overlay_widget(self):
+        """Overlay (figlio del label pagina singola) per il rettangolo di selezione."""
+        ov = getattr(self, "_pdf_sel_overlay", None)
+        if ov is None:
+            from PyQt6.QtWidgets import QLabel as _QL
+            ov = _QL(self._pdf_lbl_img)
+            ov.setStyleSheet(
+                "background-color: rgba(64,128,255,70);"
+                "border: 1px solid rgba(64,128,255,200);")
+            ov.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            ov.hide()
+            self._pdf_sel_overlay = ov
+        return ov
+
+    def _hide_pdf_selection(self) -> None:
+        ov = getattr(self, "_pdf_sel_overlay", None)
+        if ov is not None:
+            ov.hide()
+        cont = getattr(self, "_pdf_cont_container", None)
+        if cont is not None:
+            cont.clear_selection()
+
+    def _on_pdf_drag_moved(self, x0: int, y0: int, x1: int, y1: int) -> None:
+        ov = self._pdf_sel_overlay_widget()
+        ov.setGeometry(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0))
+        ov.show()
+        ov.raise_()
+
+    def _pdf_extract_selected_text(self, page_idx: int, x0: int, y0: int,
+                                   x1: int, y1: int, pix_w: float,
+                                   pix_h: float, clip_rect) -> str:
+        """Testo del PDF nel rettangolo di selezione (coordinate pixel pagina)."""
+        if self._pdf_doc is None or not _get_fitz():
+            return ""
+        try:
+            page = self._pdf_doc[page_idx]
+        except Exception:
+            return ""
+        ox = clip_rect.x0 if clip_rect else 0.0
+        oy = clip_rect.y0 if clip_rect else 0.0
+        pw = clip_rect.width if clip_rect else pix_w / max(self._pdf_zoom, 1e-6)
+        ph = clip_rect.height if clip_rect else pix_h / max(self._pdf_zoom, 1e-6)
+        xa, xb = sorted((x0, x1)); ya, yb = sorted((y0, y1))
+        rect = _fitz.Rect(
+            ox + (xa / max(pix_w, 1)) * pw, oy + (ya / max(pix_h, 1)) * ph,
+            ox + (xb / max(pix_w, 1)) * pw, oy + (yb / max(pix_h, 1)) * ph)
+        try:
+            return page.get_text("text", clip=rect).strip()
+        except Exception:
+            return ""
+
+    def _pdf_copy_selected_text(self, text: str) -> None:
+        if text:
+            from PyQt6.QtWidgets import QApplication as _QA
+            _QA.clipboard().setText(text)
+
+    def _on_pdf_drag_selected(self, x0: int, y0: int, x1: int, y1: int) -> None:
+        """Drag concluso in pagina singola: copia il testo selezionato."""
+        if self._pdf_doc is None or not self._pdf_path:
+            return
+        pix = self._pdf_lbl_img.pixmap()
+        if pix is None or pix.isNull():
+            return
+        clip = getattr(self, "_pdf_current_clip", None)
+        # _pdf_page_size è già il clip in pt: passo un clip fittizio coerente
+        # solo se manca quello reale (crop attivo lo fornisce sempre).
+        if clip is None and hasattr(self, "_pdf_page_size"):
+            class _C:  # x0/y0 0, width/height dalla pagina
+                x0 = y0 = 0.0
+                width, height = self._pdf_page_size
+            clip = _C()
+        text = self._pdf_extract_selected_text(
+            self._pdf_page_num, x0, y0, x1, y1, pix.width(), pix.height(), clip)
+        self._pdf_copy_selected_text(text)
+
+    def _on_pdf_cont_drag_selected(self, page_idx: int,
+                                   x0: int, y0: int, x1: int, y1: int) -> None:
+        """Drag concluso in scroll continuo: copia il testo della pagina."""
+        if self._pdf_doc is None or not self._pdf_path:
+            return
+        if page_idx >= len(self._pdf_cont_page_labels):
+            return
+        lbl = self._pdf_cont_page_labels[page_idx]
+        if lbl.pixmap() is None:
+            return  # pagina non ancora rasterizzata: niente coordinate affidabili
+        clip = (self._pdf_cont_clip_rects[page_idx]
+                if page_idx < len(self._pdf_cont_clip_rects) else None)
+        text = self._pdf_extract_selected_text(
+            page_idx, x0, y0, x1, y1, lbl.width(), lbl.height(), clip)
+        self._pdf_copy_selected_text(text)
+
     def _on_pdf_clicked(self, x: int, y: int) -> None:
         """
         Click sul PDF: prima controlla se è su un hyperlink, poi usa SyncTeX.
@@ -3593,6 +3774,7 @@ class PreviewPanel(QWidget):
         """
         if self._pdf_doc is None or not self._pdf_path:
             return
+        self._hide_pdf_selection()
 
         # Converti pixel → punti PDF
         pix_w = self._pdf_lbl_img.pixmap().width()  if self._pdf_lbl_img.pixmap() else 1

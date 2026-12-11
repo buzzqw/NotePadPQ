@@ -333,7 +333,8 @@
     "cancel": "Anuluj",
     "markdown_mermaid": "Wstaw diagram Mermaid",
     "markdown_mermaid_validate": "Sprawdź diagramy Mermaid",
-    "paged_tab_disabled_tooltip": "Niedostępne dla dużych plików w trybie stronicowania"
+    "paged_tab_disabled_tooltip": "Niedostępne dla dużych plików w trybie stronicowania",
+    "local_history": "Historia lokalna…"
   },
   "color": {
     "red": "Czerwony",
@@ -1319,6 +1320,25 @@
       "revert_confirm": "Cofnąć {n} elementów?",
       "update": "Aktualizuj",
       "working": "Przetwarzanie…"
+    },
+    "bib_editor": {
+      "title": "Edytor BibTeX",
+      "col_key": "Klucz",
+      "col_type": "Typ",
+      "col_author": "Autor",
+      "col_title": "Tytuł",
+      "col_year": "Rok",
+      "col_venue": "Czasopismo / Książka",
+      "col_doi": "DOI",
+      "col_url": "URL",
+      "add": "Dodaj wpis",
+      "delete": "Usuń wpis",
+      "save": "Zapisz",
+      "close": "Zamknij",
+      "unsaved": "Niezapisane zmiany. Zapisać przed zamknięciem?",
+      "save_error": "Zapis nie powiódł się: {error}",
+      "choose_file": "Plik bibliografii:",
+      "bib_filter": "Bibliografia (*.bib);;Wszystkie pliki (*)"
     }
   },
   "db": {
@@ -1889,7 +1909,9 @@
     "preset_disabled": "(wyłączony)",
     "goto_line": "Przejdź do linii",
     "refresh": "Odśwież listę",
-    "truncated": "(pierwsze {count})"
+    "truncated": "(pierwsze {count})",
+    "move_section_up": "Przenieś sekcję w górę",
+    "move_section_down": "Przenieś sekcję w dół"
   },
   "lsp_panel": {
     "no_problems": "Nie wykryto problemów",
@@ -2387,7 +2409,8 @@
     "references_panel": "Globalne odwołania",
     "symbol_palette": "Paleta symboli LaTeX…",
     "toolchain": "Sprawdź toolchain…",
-    "wizard": "Kreator tabel/równań/środowisk…"
+    "wizard": "Kreator tabel/równań/środowisk…",
+    "bib_editor": "Edytor BibTeX…"
   },
   "latex_toolbar": {
     "part": "część",
@@ -2670,5 +2693,14 @@
     "selection_changed": "Zaznaczenie zmieniło się podczas wykonywania polecenia.",
     "shell_already_running": "Polecenie powłoki już działa.",
     "specify_command": "Wpisz polecenie po :!."
+  },
+  "local_history": {
+    "title": "Historia lokalna",
+    "for_file": "Snapshoty: {name}",
+    "empty": "Brak jeszcze snapshotów. Włącz automatyczną kopię zapasową (Ustawienia → Pliki) — każdy zapis tworzy jeden.",
+    "restore": "Przywróć ten snapshot",
+    "restore_title": "Przywróć snapshot",
+    "restore_confirm": "Zastąpić {name} snapshotem z {when}?\nBieżąca zawartość zostanie zachowana jako nowy snapshot.",
+    "no_file": "Brak pliku, dla którego można pokazać historię."
   }
 }

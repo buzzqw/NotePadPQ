@@ -333,7 +333,8 @@
     "cancel": "Cancelar",
     "markdown_mermaid": "Insertar diagrama Mermaid",
     "markdown_mermaid_validate": "Validar diagramas Mermaid",
-    "paged_tab_disabled_tooltip": "No disponible para archivos grandes en modo paginado"
+    "paged_tab_disabled_tooltip": "No disponible para archivos grandes en modo paginado",
+    "local_history": "Historial local…"
   },
   "color": {
     "red": "Rojo",
@@ -1319,6 +1320,25 @@
       "revert_confirm": "¿Revertir {n} elemento(s)?",
       "update": "Actualizar",
       "working": "Trabajando…"
+    },
+    "bib_editor": {
+      "title": "Editor BibTeX",
+      "col_key": "Clave",
+      "col_type": "Tipo",
+      "col_author": "Autor",
+      "col_title": "Título",
+      "col_year": "Año",
+      "col_venue": "Revista / Libro",
+      "col_doi": "DOI",
+      "col_url": "URL",
+      "add": "Añadir entrada",
+      "delete": "Eliminar entrada",
+      "save": "Guardar",
+      "close": "Cerrar",
+      "unsaved": "Cambios sin guardar. ¿Guardar antes de cerrar?",
+      "save_error": "Error al guardar: {error}",
+      "choose_file": "Archivo bibliográfico:",
+      "bib_filter": "Bibliografía (*.bib);;Todos los archivos (*)"
     }
   },
   "db": {
@@ -1889,7 +1909,9 @@
     "preset_disabled": "(deshabilitado)",
     "goto_line": "Ir a la línea",
     "refresh": "Actualizar lista",
-    "truncated": "(primeros {count} mostrados)"
+    "truncated": "(primeros {count} mostrados)",
+    "move_section_up": "Mover sección arriba",
+    "move_section_down": "Mover sección abajo"
   },
   "lsp_panel": {
     "no_problems": "No se detectaron problemas",
@@ -2387,7 +2409,8 @@
     "references_panel": "Referencias globales",
     "symbol_palette": "Paleta de símbolos LaTeX…",
     "toolchain": "Comprobar toolchain…",
-    "wizard": "Asistente de tablas/ecuaciones/entornos…"
+    "wizard": "Asistente de tablas/ecuaciones/entornos…",
+    "bib_editor": "Editor BibTeX…"
   },
   "latex_toolbar": {
     "part": "parte",
@@ -2670,5 +2693,14 @@
     "selection_changed": "La selección cambió durante la ejecución del comando.",
     "shell_already_running": "Ya hay un comando shell en ejecución.",
     "specify_command": "Escribe un comando tras :!."
+  },
+  "local_history": {
+    "title": "Historial local",
+    "for_file": "Snapshots de: {name}",
+    "empty": "Sin snapshots aún. Activa la copia automática (Ajustes → Archivos): cada guardado crea uno.",
+    "restore": "Restaurar este snapshot",
+    "restore_title": "Restaurar snapshot",
+    "restore_confirm": "¿Reemplazar {name} con el snapshot de {when}?\nEl contenido actual se conservará como un nuevo snapshot.",
+    "no_file": "Sin archivo del que mostrar el historial."
   }
 }

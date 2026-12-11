@@ -135,6 +135,10 @@ tests/*
 !tests/test_auto_rerun.py
 !tests/test_synctex_sync_flags.py
 !tests/test_i18n_completeness.py
+!tests/test_bibtex_editor.py
+!tests/test_local_history.py
+!tests/test_pdf_text_selection.py
+!tests/test_latex_sections_move.py
 retroactive_notes.sh
 test.sh
 .junie/.venv-build/

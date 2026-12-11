@@ -333,7 +333,8 @@
     "cancel": "Annuler",
     "markdown_mermaid": "Insérer un diagramme Mermaid",
     "markdown_mermaid_validate": "Valider les diagrammes Mermaid",
-    "paged_tab_disabled_tooltip": "Indisponible pour les gros fichiers en mode paginé"
+    "paged_tab_disabled_tooltip": "Indisponible pour les gros fichiers en mode paginé",
+    "local_history": "Historique local…"
   },
   "color": {
     "red": "Rouge",
@@ -1319,6 +1320,25 @@
       "revert_confirm": "Annuler {n} élément(s) ?",
       "update": "Mettre à jour",
       "working": "Opération…"
+    },
+    "bib_editor": {
+      "title": "Éditeur BibTeX",
+      "col_key": "Clé",
+      "col_type": "Type",
+      "col_author": "Auteur",
+      "col_title": "Titre",
+      "col_year": "Année",
+      "col_venue": "Revue / Livre",
+      "col_doi": "DOI",
+      "col_url": "URL",
+      "add": "Ajouter une entrée",
+      "delete": "Supprimer l'entrée",
+      "save": "Enregistrer",
+      "close": "Fermer",
+      "unsaved": "Modifications non enregistrées. Enregistrer avant de fermer ?",
+      "save_error": "Échec de l'enregistrement : {error}",
+      "choose_file": "Fichier bibliographique :",
+      "bib_filter": "Bibliographie (*.bib);;Tous les fichiers (*)"
     }
   },
   "db": {
@@ -1889,7 +1909,9 @@
     "preset_disabled": "(désactivé)",
     "goto_line": "Aller à la ligne",
     "refresh": "Actualiser la liste",
-    "truncated": "({count} premiers affichés)"
+    "truncated": "({count} premiers affichés)",
+    "move_section_up": "Déplacer la section vers le haut",
+    "move_section_down": "Déplacer la section vers le bas"
   },
   "lsp_panel": {
     "no_problems": "Aucun problème détecté",
@@ -2387,7 +2409,8 @@
     "references_panel": "Références globales",
     "symbol_palette": "Palette de symboles LaTeX…",
     "toolchain": "Vérifier la toolchain…",
-    "wizard": "Assistant tableaux/équations/environnements…"
+    "wizard": "Assistant tableaux/équations/environnements…",
+    "bib_editor": "Éditeur BibTeX…"
   },
   "latex_toolbar": {
     "part": "partie",
@@ -2670,5 +2693,14 @@
     "selection_changed": "La sélection a changé pendant l'exécution de la commande.",
     "shell_already_running": "Une commande shell est déjà en cours.",
     "specify_command": "Saisis une commande après :!."
+  },
+  "local_history": {
+    "title": "Historique local",
+    "for_file": "Snapshots de : {name}",
+    "empty": "Aucun instantané pour l'instant. Active la sauvegarde automatique (Paramètres → Fichiers) — chaque enregistrement en crée un.",
+    "restore": "Restaurer cet instantané",
+    "restore_title": "Restaurer l'instantané",
+    "restore_confirm": "Remplacer {name} par l'instantané du {when} ?\nLe contenu actuel sera conservé comme nouvel instantané.",
+    "no_file": "Aucun fichier pour afficher l'historique."
   }
 }

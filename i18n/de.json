@@ -333,7 +333,8 @@
     "cancel": "Abbrechen",
     "markdown_mermaid": "Mermaid-Diagramm einfügen",
     "markdown_mermaid_validate": "Mermaid-Diagramme prüfen",
-    "paged_tab_disabled_tooltip": "Für große Dateien im Paginierungsmodus nicht verfügbar"
+    "paged_tab_disabled_tooltip": "Für große Dateien im Paginierungsmodus nicht verfügbar",
+    "local_history": "Lokaler Verlauf…"
   },
   "color": {
     "red": "Rot",
@@ -1319,6 +1320,25 @@
       "revert_confirm": "{n} Element(e) zurücksetzen?",
       "update": "Aktualisieren",
       "working": "Wird gearbeitet…"
+    },
+    "bib_editor": {
+      "title": "BibTeX-Editor",
+      "col_key": "Schlüssel",
+      "col_type": "Typ",
+      "col_author": "Autor",
+      "col_title": "Titel",
+      "col_year": "Jahr",
+      "col_venue": "Zeitschrift / Buch",
+      "col_doi": "DOI",
+      "col_url": "URL",
+      "add": "Eintrag hinzufügen",
+      "delete": "Eintrag löschen",
+      "save": "Speichern",
+      "close": "Schließen",
+      "unsaved": "Nicht gespeicherte Änderungen. Vor dem Schließen speichern?",
+      "save_error": "Speichern fehlgeschlagen: {error}",
+      "choose_file": "Bibliografiedatei:",
+      "bib_filter": "Bibliografie (*.bib);;Alle Dateien (*)"
     }
   },
   "db": {
@@ -1889,7 +1909,9 @@
     "preset_disabled": "(deaktiviert)",
     "goto_line": "Zur Zeile springen",
     "refresh": "Liste aktualisieren",
-    "truncated": "(erste {count} angezeigt)"
+    "truncated": "(erste {count} angezeigt)",
+    "move_section_up": "Abschnitt nach oben",
+    "move_section_down": "Abschnitt nach unten"
   },
   "lsp_panel": {
     "no_problems": "Keine Probleme erkannt",
@@ -2387,7 +2409,8 @@
     "references_panel": "Globale Referenzen",
     "symbol_palette": "LaTeX-Symbolpalette…",
     "toolchain": "Toolchain prüfen…",
-    "wizard": "Assistent für Tabellen/Gleichungen/Umgebungen…"
+    "wizard": "Assistent für Tabellen/Gleichungen/Umgebungen…",
+    "bib_editor": "BibTeX-Editor…"
   },
   "latex_toolbar": {
     "part": "Teil",
@@ -2670,5 +2693,14 @@
     "selection_changed": "Die Auswahl hat sich während der Befehlsausführung geändert.",
     "shell_already_running": "Ein Shell-Befehl läuft bereits.",
     "specify_command": "Gib einen Befehl nach :! ein."
+  },
+  "local_history": {
+    "title": "Lokaler Verlauf",
+    "for_file": "Snapshots von: {name}",
+    "empty": "Noch keine Snapshots. Aktiviere die automatische Sicherung (Einstellungen → Dateien) — jede Speicherung erstellt einen.",
+    "restore": "Diesen Snapshot wiederherstellen",
+    "restore_title": "Snapshot wiederherstellen",
+    "restore_confirm": "{name} durch den Snapshot vom {when} ersetzen?\nDer aktuelle Inhalt wird als neuer Snapshot bewahrt.",
+    "no_file": "Keine Datei, für die der Verlauf gezeigt werden kann."
   }
 }

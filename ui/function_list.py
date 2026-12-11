@@ -633,6 +633,46 @@ class _ProjectLaTeXParseWorker(_ParseWorker):
 
 # ─── Pannello ─────────────────────────────────────────────────────────────────
 
+class _SectionTreeView(QTreeView):
+    """Tree della FunctionList: il drag&drop muove blocchi-sezione nel testo.
+
+    Il drop non sposta gli item nel modello: intercetta selezione e
+    destinazione, delega al pannello (che riscrive il documento e
+    ricostruisce la vista) e accetta/rifiuta l'evento di conseguenza."""
+
+    on_section_drop = None  # Callable[[int, int | None, bool], bool] | None
+
+    def dropEvent(self, event) -> None:
+        handler = self.on_section_drop
+        sel = self.selectedIndexes()
+        if handler is None or len(sel) != 1:
+            event.ignore()
+            return
+        src_line = self.model().data(sel[0], Qt.ItemDataRole.UserRole)
+        if not isinstance(src_line, int):
+            event.ignore()
+            return
+        pos = event.position().toPoint()
+        target = self.indexAt(pos)
+        indicator = self.dropIndicatorPosition()
+        from PyQt6.QtWidgets import QAbstractItemView as _AV
+        DIP = _AV.DropIndicatorPosition
+        dst_line = None
+        after = False
+        if indicator == DIP.AboveViewport:
+            after = False
+        elif indicator == DIP.BelowViewport:
+            after = True
+        elif target.isValid():
+            data = self.model().data(target, Qt.ItemDataRole.UserRole)
+            dst_line = data if isinstance(data, int) else None
+            after = indicator == DIP.BelowItem
+        if handler(src_line, dst_line, after):
+            event.accept()
+        else:
+            event.ignore()
+
+
 class _FunctionListPanel(QWidget):
 
     def __init__(self, main_window: MainWindow, parent=None):
@@ -705,7 +745,10 @@ class _FunctionListPanel(QWidget):
         self._proxy.setFilterKeyColumn(0)
         self._proxy.setRecursiveFilteringEnabled(True)
 
-        self._tree = QTreeView()
+        self._tree = _SectionTreeView()
+        self._tree.setDragEnabled(True)
+        self._tree.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self._tree.on_section_drop = self._handle_section_drop
         self._tree.setModel(self._proxy)
         self._tree.setHeaderHidden(True)
         self._tree.setRootIsDecorated(True)
@@ -1019,6 +1062,65 @@ class _FunctionListPanel(QWidget):
         if self._editor:
             self._editor.setFocus()
 
+    # ── Spostamento sezioni (drag&drop / menu) ────────────────────────────────
+
+    def _sections_now(self):
+        ed = self._editor
+        if not ed or not getattr(ed, "file_path", None):
+            return []
+        try:
+            from core.latex_parser import extract_sections
+            return extract_sections(ed.text())
+        except Exception:
+            return []
+
+    def _section_index_for_line(self, line_1based: int) -> int | None:
+        from core.latex_sections import section_level
+        for i, (kind, _title, line0) in enumerate(self._sections_now()):
+            if line0 + 1 == line_1based and section_level(kind) > 0:
+                return i
+        return None
+
+    def _apply_section_move(self, src_idx: int, dst_before_idx: int) -> bool:
+        ed = self._editor
+        if not ed:
+            return False
+        sections = self._sections_now()
+        if not (0 <= src_idx < len(sections)):
+            return False
+        from core.latex_sections import move_section_text
+        text = ed.text()
+        new_text, new_start = move_section_text(
+            text, sections, src_idx, dst_before_idx)
+        if new_text == text:
+            return True
+        ed.beginUndoAction()
+        try:
+            ed.selectAll()
+            ed.replaceSelectedText(new_text)
+        finally:
+            ed.endUndoAction()
+        ed.go_to_line(new_start + 1)
+        ed.setFocus()
+        self._refresh()
+        return True
+
+    def _handle_section_drop(self, src_line: int, dst_line, after: bool) -> bool:
+        sections = self._sections_now()
+        if not sections:
+            return False
+        src_idx = self._section_index_for_line(src_line)
+        if src_idx is None:
+            return False
+        if dst_line is None:
+            dst_before = len(sections) if after else 0
+        else:
+            dst_idx = self._section_index_for_line(dst_line)
+            if dst_idx is None:
+                return False
+            dst_before = dst_idx + 1 if after else dst_idx
+        return self._apply_section_move(src_idx, dst_before)
+
     # ── Context menu ──────────────────────────────────────────────────────────
 
     def _context_menu(self, pos) -> None:
@@ -1033,6 +1135,14 @@ class _FunctionListPanel(QWidget):
         if isinstance(line, int):
             menu.addAction(tr("function_list.goto_line", default="Vai alla riga"),
                            lambda idx=index: self._on_clicked(idx))
+            sec_idx = self._section_index_for_line(line)
+            if sec_idx is not None:
+                menu.addAction(
+                    tr("function_list.move_section_up", default="Move section up"),
+                    lambda i=sec_idx: self._apply_section_move(i, i - 1))
+                menu.addAction(
+                    tr("function_list.move_section_down", default="Move section down"),
+                    lambda i=sec_idx: self._apply_section_move(i, i + 2))
             menu.addAction(tr("function_list.copy_name"),
                            lambda: self._copy_name(item))
         menu.addSeparator()

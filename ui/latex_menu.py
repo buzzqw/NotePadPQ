@@ -571,6 +571,8 @@ class LatexMenuManager:
                   self._open_bibtex_wizard)
         self._act(s, tr("latex_menu.import_bibtex", default="Importa file BibTeX..."),
                   self._import_bibtex_file)
+        self._act(s, tr("latex_menu.bib_editor", default="Editor BibTeX..."),
+                  self._open_bibtex_editor)
         s.addSeparator()
         self._act(
             s,
@@ -593,6 +595,40 @@ class LatexMenuManager:
             lambda: self._mw.check_bibtex_duplicates(),
         )
         return s
+
+    def _open_bibtex_editor(self) -> None:
+        ed = self._mw._tab_manager.current_editor()
+        bib_path = None
+        if ed is not None and getattr(ed, "file_path", None) is not None:
+            if ed.file_path.suffix.lower() == ".bib":
+                bib_path = ed.file_path
+            else:
+                candidates = sorted(ed.file_path.parent.glob("*.bib"))
+                if len(candidates) == 1:
+                    bib_path = candidates[0]
+                elif candidates:
+                    from PyQt6.QtWidgets import QInputDialog
+                    picked, ok = QInputDialog.getItem(
+                        self._mw.active_tab_widget()
+                        if hasattr(self._mw, "active_tab_widget") else self._mw,
+                        tr("latex_menu.bib_editor", default="Editor BibTeX..."),
+                        tr("plugin.bib_editor.choose_file", default="Bibliography file:"),
+                        [str(c) for c in candidates], 0, False)
+                    if ok and picked:
+                        from pathlib import Path as _P
+                        bib_path = _P(picked)
+        if bib_path is None:
+            from PyQt6.QtWidgets import QFileDialog
+            picked, _ = QFileDialog.getOpenFileName(
+                self._mw, tr("latex_menu.bib_editor", default="Editor BibTeX..."),
+                "", tr("plugin.bib_editor.bib_filter",
+                       default="Bibliography (*.bib);;All files (*)"))
+            if not picked:
+                return
+            from pathlib import Path as _P
+            bib_path = _P(picked)
+        from ui.bibtex_editor_dialog import BibtexEditorDialog
+        BibtexEditorDialog(self._mw, bib_path).exec()
 
     def _open_bibtex_wizard(self) -> None:
         ed = self._mw._tab_manager.current_editor()

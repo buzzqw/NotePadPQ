@@ -748,6 +748,63 @@ class _PdfDocumentPool:
 _PDF_DOCUMENT_POOL = _PdfDocumentPool()
 
 
+def _draw_pdf_annotations(img, clip_rect, zoom, page_idx,
+                         cursor_hl, selection_hl, links) -> None:
+    """Disegna highlight cursore/selezione e riquadri link su `img` (in place).
+
+    Estratto dal worker di rendering: il pannello la usa anche per i soli
+    cambi di highlight, riusando l'immagine base già rasterizzata (niente
+    re-render fitz quando cambia solo la posizione del cursore)."""
+    from PyQt6.QtGui import QBrush, QColor, QPainter, QPen
+    ox, oy, z = clip_rect.x0, clip_rect.y0, zoom
+    if cursor_hl is not None:
+        c_page, c_y, c_h, c_W = cursor_hl
+        if c_page == page_idx and c_y is not None:
+            cy = int((c_y - oy) * z)
+            if c_h is not None and c_W is not None and c_W > 2:
+                cx0 = max(0, int((c_h - ox) * z))
+                cw = max(4, int(c_W * z))
+            else:
+                cx0, cw = 0, img.width()
+            p = QPainter(img)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setPen(QPen(QColor(255, 80, 0, 180), 2))
+            p.setBrush(QBrush(QColor(255, 120, 0, 30)))
+            p.drawRect(cx0, max(0, cy - 9), cw, 18)
+            p.end()
+    if selection_hl is not None:
+        h_page, h_rects = selection_hl
+        if h_page == page_idx and h_rects:
+            p = QPainter(img)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setPen(QPen(QColor(255, 200, 0, 200), 1))
+            p.setBrush(QBrush(QColor(255, 220, 0, 70)))
+            for h_x0_pt, h_y0, h_x1_pt, h_y1 in h_rects:
+                ry0 = int((h_y0 - oy) * z)
+                ry1 = int((h_y1 - oy) * z)
+                band_h = max(4, ry1 - ry0)
+                if h_x0_pt is not None and h_x1_pt is not None:
+                    rx0 = int((h_x0_pt - ox) * z)
+                    band_w = max(4, int((h_x1_pt - ox) * z) - rx0)
+                else:
+                    rx0, band_w = 0, img.width()
+                p.drawRect(rx0, ry0, band_w, band_h)
+            p.end()
+    if links:
+        p = QPainter(img)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for lnk in links:
+            r = lnk["from"]
+            px0 = (r.x0 - ox) * z; py0 = (r.y0 - oy) * z
+            pw2 = (r.x1 - r.x0) * z; ph2 = (r.y1 - r.y0) * z
+            if pw2 < 2 or ph2 < 2:
+                continue
+            p.setPen(QPen(QColor(30, 120, 255, 210), 1))
+            p.setBrush(QBrush(QColor(30, 120, 255, 40)))
+            p.drawRoundedRect(int(px0), int(py0), int(pw2), int(ph2), 2, 2)
+        p.end()
+
+
 class _PdfRenderWorker(SafeQThread):
     """Rasterizza una pagina PDF con fitz in background.
     Emette done(gen, page_idx, QImage_or_None, clip_rect, links)."""
@@ -775,7 +832,7 @@ class _PdfRenderWorker(SafeQThread):
     def run(self) -> None:
         try:
             import fitz as _fitz
-            from PyQt6.QtGui import QBrush, QColor, QImage, QPainter, QPen
+            from PyQt6.QtGui import QImage
 
             doc, lease = _PDF_DOCUMENT_POOL.acquire(self._path)
             rendered = False
@@ -828,61 +885,10 @@ class _PdfRenderWorker(SafeQThread):
             if self._cancelled:
                 return
 
-            ox, oy, z = clip_rect.x0, clip_rect.y0, self._zoom
-
-            # Cursor indicator (forward SyncTeX)
-            if self._cursor_hl is not None:
-                c_page, c_y, c_h, c_W = self._cursor_hl
-                if c_page == self._page_idx and c_y is not None:
-                    cy = int((c_y - oy) * z)
-                    if c_h is not None and c_W is not None and c_W > 2:
-                        cx0 = max(0, int((c_h - ox) * z))
-                        cw  = max(4, int(c_W * z))
-                    else:
-                        cx0, cw = 0, img.width()
-                    p = QPainter(img)
-                    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-                    p.setPen(QPen(QColor(255, 80, 0, 180), 2))
-                    p.setBrush(QBrush(QColor(255, 120, 0, 30)))
-                    p.drawRect(cx0, max(0, cy-9), cw, 18)
-                    p.end()
-
-            # Selection highlight — un riquadro per ogni riga coperta dalla
-            # selezione (vedi _on_synctex_sel_done: ricerca testuale nella
-            # pagina se disponibile, altrimenti fascia approssimata SyncTeX)
-            if self._selection_hl is not None:
-                h_page, h_rects = self._selection_hl
-                if h_page == self._page_idx and h_rects:
-                    p = QPainter(img)
-                    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-                    p.setPen(QPen(QColor(255, 200, 0, 200), 1))
-                    p.setBrush(QBrush(QColor(255, 220, 0, 70)))
-                    for h_x0_pt, h_y0, h_x1_pt, h_y1 in h_rects:
-                        ry0    = int((h_y0 - oy) * z)
-                        ry1    = int((h_y1 - oy) * z)
-                        band_h = max(4, ry1 - ry0)
-                        if h_x0_pt is not None and h_x1_pt is not None:
-                            rx0    = int((h_x0_pt - ox) * z)
-                            band_w = max(4, int((h_x1_pt - ox) * z) - rx0)
-                        else:
-                            rx0, band_w = 0, img.width()
-                        p.drawRect(rx0, ry0, band_w, band_h)
-                    p.end()
-
-            # Links overlay
-            if self._show_links and links:
-                p = QPainter(img)
-                p.setRenderHint(QPainter.RenderHint.Antialiasing)
-                for lnk in links:
-                    r   = lnk["from"]
-                    px0 = (r.x0 - ox) * z; py0 = (r.y0 - oy) * z
-                    pw2 = (r.x1 - r.x0) * z; ph2 = (r.y1 - r.y0) * z
-                    if pw2 < 2 or ph2 < 2:
-                        continue
-                    p.setPen(QPen(QColor(30, 120, 255, 210), 1))
-                    p.setBrush(QBrush(QColor(30, 120, 255, 40)))
-                    p.drawRoundedRect(int(px0), int(py0), int(pw2), int(ph2), 2, 2)
-                p.end()
+            # Niente annotazioni qui: il worker emette la pagina BASE; highlight
+            # cursore/selezione/link li disegna il pannello su una copia, così
+            # i soli cambi di highlight riusano la base senza re-render fitz.
+            _ = (self._cursor_hl, self._selection_hl, self._show_links)
 
             if not self._cancelled:
                 self.done.emit(self._gen, self._page_idx, img, clip_rect, links)
@@ -1568,7 +1574,7 @@ class PreviewPanel(QWidget):
             if path and str(path).lower().endswith((".tex", ".ltx", ".latex")):
                 try:
                     from core.latex_project import resolve_project_root
-                    self._pdf_tex_path = resolve_project_root(path, editor.text())
+                    self._pdf_tex_path = resolve_project_root(path, _editor_text_prefix(editor))
                 except Exception:
                     self._pdf_tex_path = path
             new_path = str(pdf_path) if pdf_path else None
@@ -1704,7 +1710,7 @@ class PreviewPanel(QWidget):
             tex_path = getattr(editor, "file_path", None)
             try:
                 from core.latex_project import resolve_project_root
-                tex_path = resolve_project_root(tex_path, editor.text())
+                tex_path = resolve_project_root(tex_path, _editor_text_prefix(editor))
             except Exception:
                 pass
             self.set_pdf_path(pdf_path, tex_path=tex_path)
@@ -2795,6 +2801,24 @@ class PreviewPanel(QWidget):
         self._pdf_btn_prev.setEnabled(self._pdf_page_num > 0)
         self._pdf_btn_next.setEnabled(self._pdf_page_num < total - 1)
 
+        # Fast-path: stessa pagina/zoom/crop già rasterizzata -> ridisegna
+        # solo le annotazioni sulla copia della base (cambio highlight).
+        _cache = getattr(self, "_pdf_base_cache", None)
+        if _cache is not None and _cache[0] == self._pdf_cache_key():
+            if self._render_worker is not None:
+                self._render_worker.cancel()
+                self._park_worker(self._render_worker, self._old_render_workers)
+                self._render_worker = None
+            self._render_gen += 1
+            _base_img, _clip, _links = _cache[1], _cache[2], _cache[3]
+            _annotated = _base_img.copy()
+            _draw_pdf_annotations(
+                _annotated, _clip, self._pdf_zoom, self._pdf_page_num,
+                self._pdf_cursor_highlight, self._pdf_selection_highlight,
+                _links if self._pdf_show_links else [])
+            self._apply_single_page_image(_annotated, _clip, _links)
+            return
+
         if self._render_worker is not None:
             self._render_worker.cancel()
             self._park_worker(self._render_worker, self._old_render_workers)
@@ -2853,20 +2877,20 @@ class PreviewPanel(QWidget):
             "r": self._crop_r.value(),
         }
 
-    def _on_pdf_page_rendered(self, gen: int, _page_idx: int, img, clip_rect, links: list) -> None:
-        if self._closing or self._mode != "pdf" or gen != self._render_gen:
-            return
-        if self.sender() is self._render_worker:
-            self._render_worker = None   # il cleanup dalla old_list avviene su finished
-        if img is None:
-            self._stack.setCurrentIndex(2)
-            self._text_fallback.setPlainText("Errore rendering pagina")
-            return
+    def _pdf_cache_key(self):
+        try:
+            crop = tuple(sorted(self._get_crop_params().items()))
+        except Exception:
+            crop = ()
+        return (self._pdf_path, self._pdf_page_num, self._pdf_zoom, crop)
+
+    def _apply_single_page_image(self, img, clip_rect, links: list) -> None:
+        """Mostra l'immagine annotata della pagina singola (+ scroll SyncTeX)."""
         from PyQt6.QtGui import QPixmap
         pm = QPixmap.fromImage(img)
-        self._pdf_page_size    = (clip_rect.width, clip_rect.height)
+        self._pdf_page_size = (clip_rect.width, clip_rect.height)
         self._pdf_current_clip = clip_rect
-        self._pdf_links        = links
+        self._pdf_links = links
         self._pdf_lbl_img.setPixmap(pm)
         self._stack.setCurrentIndex(3)
         # scroll richiesto da forward SyncTeX (applicato dopo che la pagina è pronta)
@@ -2876,19 +2900,39 @@ class PreviewPanel(QWidget):
             force = self._synctex_scroll_force
             self._synctex_scroll_force = True
             oy_val = clip_rect.y0 if clip_rect else 0.0
-            cy     = int((y_pt - oy_val) * self._pdf_zoom)
-            vbar   = self._pdf_scroll.verticalScrollBar()
+            cy = int((y_pt - oy_val) * self._pdf_zoom)
+            vbar = self._pdf_scroll.verticalScrollBar()
             viewport_h = self._pdf_scroll.viewport().height()
 
             def _do_scroll(vbar=vbar, cy=cy, viewport_h=viewport_h, force=force):
                 if not force:
-                    visible_top    = vbar.value()
+                    visible_top = vbar.value()
                     visible_bottom = visible_top + viewport_h
                     if visible_top <= cy <= visible_bottom:
                         return
                 vbar.setValue(max(0, cy - viewport_h // 2))
 
             QTimer.singleShot(0, _do_scroll)
+
+    def _on_pdf_page_rendered(self, gen: int, _page_idx: int, img, clip_rect, links: list) -> None:
+        if self._closing or self._mode != "pdf" or gen != self._render_gen:
+            return
+        if self.sender() is self._render_worker:
+            self._render_worker = None   # il cleanup dalla old_list avviene su finished
+        if img is None:
+            self._stack.setCurrentIndex(2)
+            self._text_fallback.setPlainText("Errore rendering pagina")
+            return
+        # Cache della pagina BASE (senza annotazioni): i cambi del solo
+        # highlight riusano questa immagine senza re-render fitz.
+        self._pdf_base_cache = (
+            self._pdf_cache_key(), img, clip_rect, links)
+        annotated = img.copy()
+        _draw_pdf_annotations(
+            annotated, clip_rect, self._pdf_zoom, _page_idx,
+            self._pdf_cursor_highlight, self._pdf_selection_highlight,
+            links if self._pdf_show_links else [])
+        self._apply_single_page_image(annotated, clip_rect, links)
 
     def _on_pdf_render_worker_finished(self) -> None:
         self._pdf_idle_timer.start()

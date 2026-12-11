@@ -2874,13 +2874,32 @@ ESEMPI
         self._fif_rif_mw2.thread.started.connect(worker2.write_all)
         self._fif_rif_mw2.start()
 
+    def _resolved_str(self, path) -> str:
+        """str(path.resolve()) con cache per stringa di origine.
+
+        Senza cache, ogni file scritto ri-risolveva (syscall) i path di
+        tutti i tab aperti: costo O(file × tab)."""
+        cache = getattr(self, "_rif_resolve_cache", None)
+        if cache is None:
+            cache = self._rif_resolve_cache = {}
+        key = str(path)
+        hit = cache.get(key)
+        if hit is None:
+            try:
+                hit = str(Path(key).resolve())
+            except OSError:
+                hit = key
+            cache[key] = hit
+        return hit
+
     def _on_rif_file_written(self, fpath: str, new_text: str) -> None:
+        target = self._resolved_str(fpath)
         for editor in self._mw._tab_manager.all_editors():
             # Tab di sessione non ancora caricati: il file su disco è appena
             # stato riscritto, basterà caricarlo fresco alla prima attivazione.
             if getattr(editor, "_deferred_load", False):
                 continue
-            if editor.file_path and str(editor.file_path.resolve()) == fpath:
+            if editor.file_path and self._resolved_str(editor.file_path) == target:
                 cursor = editor.getCursorPosition()
                 editor.beginUndoAction()
                 editor.selectAll()
@@ -3025,11 +3044,12 @@ ESEMPI
 
     def _update_open_editor(self, fpath: Path, new_content: str) -> None:
         """Aggiorna l'editor in memoria se il file è già aperto."""
+        target = self._resolved_str(fpath)
         for editor in self._mw._tab_manager.all_editors():
             # I tab differiti verranno caricati freschi dal disco all'attivazione.
             if getattr(editor, "_deferred_load", False):
                 continue
-            if editor.file_path and editor.file_path.resolve() == fpath.resolve():
+            if editor.file_path and self._resolved_str(editor.file_path) == target:
                 cursor = editor.getCursorPosition()
                 editor.beginUndoAction()
                 editor.selectAll()

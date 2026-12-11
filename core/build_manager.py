@@ -154,6 +154,28 @@ def _wait_bounded(proc: subprocess.Popen, *, start: float, timeout: float | None
         proc.returncode = -1
 
 
+_BUILD_OUTPUT_QUEUE_MAX = 2000
+
+
+def _queue_put_bounded(q: queue.Queue, item) -> None:
+    """put_nowait con drop-oldest: un producer più veloce del consumo
+    (output massiccio) non accumula righe illimitate in RAM; la sentinella
+    None di fine stream ha sempre posto scartando la riga più vecchia."""
+    try:
+        q.put_nowait(item)
+        return
+    except queue.Full:
+        pass
+    try:
+        q.get_nowait()
+    except queue.Empty:
+        pass
+    try:
+        q.put_nowait(item)
+    except queue.Full:
+        pass
+
+
 def _command_needs_shell(command: str) -> bool:
     """Keep shell execution only for profiles that explicitly use shell syntax."""
     placeholders = re.sub(r"\$\{[A-Z]+\}|\$\([A-Z]+\)", "__VALUE__", command)
@@ -344,7 +366,7 @@ class BuildWorker(SafeQThread):
     @profile_operation("build.run")
     def run(self) -> None:
         start   = time.monotonic()
-        lines: queue.Queue[str | None] = queue.Queue()
+        lines: queue.Queue[str | None] = queue.Queue(maxsize=_BUILD_OUTPUT_QUEUE_MAX)
 
         try:
             self._set_state(BUILD_STATE_RUNNING)
@@ -370,9 +392,9 @@ class BuildWorker(SafeQThread):
             def _read_output() -> None:
                 try:
                     for line in self._proc.stdout:
-                        lines.put(line)
+                        _queue_put_bounded(lines, line)
                 finally:
-                    lines.put(None)
+                    _queue_put_bounded(lines, None)
 
             reader = threading.Thread(target=_read_output, daemon=True)
             reader.start()
@@ -701,14 +723,14 @@ class InteractiveBuildWorker(SafeQThread):
 
             threading.Thread(target=_feed_input, daemon=True).start()
 
-            lines: queue.Queue[str | None] = queue.Queue()
+            lines: queue.Queue[str | None] = queue.Queue(maxsize=_BUILD_OUTPUT_QUEUE_MAX)
 
             def _read_output() -> None:
                 try:
                     for line in self._proc.stdout:
-                        lines.put(line)
+                        _queue_put_bounded(lines, line)
                 finally:
-                    lines.put(None)
+                    _queue_put_bounded(lines, None)
 
             threading.Thread(target=_read_output, daemon=True).start()
             timed_out = False

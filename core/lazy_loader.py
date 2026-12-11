@@ -262,6 +262,11 @@ class PagedDocument:
         self.current_line_start = 0
         self.current_page_line_count = 0
         self._total_lines: int | None = None
+        # Indice a checkpoint (ogni 1024 righe) per i salti rapidi: costruito
+        # in background all'apertura paged, memoria ~16 byte/1024 righe.
+        self._checkpoints: list[tuple[int, int]] | None = None
+        self._index_thread: threading.Thread | None = None
+        self._index_ready = threading.Event()
 
     @staticmethod
     def _get_file_signature(path: Path) -> tuple[int, int, int, int]:
@@ -293,6 +298,8 @@ class PagedDocument:
     @property
     def total_lines(self) -> int:
         """Return the total line count without loading the document in RAM."""
+        if self._checkpoints is not None and self._total_lines is not None:
+            return self._total_lines
         if self._total_lines is None:
             if self.file_size <= self._bom_len:
                 self._total_lines = 1
@@ -376,6 +383,136 @@ class PagedDocument:
         start, line_start = self._history[self._hist_pos]
         return self.read_page_at(start, line_start)
 
+    # ── Indice a checkpoint per salti rapidi ─────────────────────────────────
+
+    def start_line_index_build(self) -> None:
+        """Avvia (una volta) la costruzione dell'indice righe in background."""
+        if self._index_ready.is_set() or self._checkpoints is not None:
+            return
+        if self._index_thread is not None and self._index_thread.is_alive():
+            return
+        def _build():
+            try:
+                self._build_line_index()
+            except Exception:
+                self._checkpoints = None
+            finally:
+                self._index_thread = None
+        self._index_thread = threading.Thread(
+            target=_build, name="paged-line-index", daemon=True)
+        self._index_thread.start()
+
+    @property
+    def line_index_ready(self) -> bool:
+        return self._index_ready.is_set()
+
+    def _build_line_index(self) -> None:
+        """Scansione chunk del file: checkpoint (riga_offset0, byte_offset)
+        ogni 1024 righe + totale righe. Memoria boundata."""
+        lb = self._line_break_bytes()
+        ll = len(lb)
+        checkpoints: list[tuple[int, int]] = [(0, self._bom_len)]
+        breaks = 0
+        carry = b""
+        absolute = self._bom_len  # offset del prossimo chunk da leggere
+        with open(self.path, "rb") as source:
+            source.seek(self._bom_len)
+            while True:
+                chunk = source.read(LINE_COUNT_CHUNK)
+                if not chunk:
+                    break
+                data = carry + chunk
+                search_from = 0
+                while True:
+                    nl = data.find(lb, search_from)
+                    if nl == -1:
+                        break
+                    breaks += 1
+                    if breaks % 1024 == 0:
+                        checkpoints.append(
+                            (breaks, absolute - len(carry) + nl + ll))
+                    search_from = nl + ll
+                absolute += len(chunk)
+                if ll > 1:
+                    carry = data[-(ll - 1):]
+        self._checkpoints = checkpoints
+        self._total_lines = breaks + 1 if self.file_size > self._bom_len else 1
+        self._index_ready.set()
+
+    def _checkpoint_for_line(self, line_0based: int) -> tuple[int, int]:
+        """Ultimo checkpoint con riga <= line_0based (indice pronto)."""
+        cps = self._checkpoints or [(0, self._bom_len)]
+        lo, hi = 0, len(cps)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if cps[mid][0] <= line_0based:
+                lo = mid + 1
+            else:
+                hi = mid
+        return cps[max(0, lo - 1)]
+
+    def _checkpoint_for_offset(self, offset: int) -> tuple[int, int]:
+        cps = self._checkpoints or [(0, self._bom_len)]
+        lo, hi = 0, len(cps)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if cps[mid][1] <= offset:
+                lo = mid + 1
+            else:
+                hi = mid
+        return cps[max(0, lo - 1)]
+
+    def _find_line_start_from(self, start_offset: int, breaks_to_skip: int) -> int:
+        """Offset di inizio riga dopo `breaks_to_skip` interruzioni da `start_offset`."""
+        if breaks_to_skip <= 0:
+            return start_offset
+        lb = self._line_break_bytes()
+        ll = len(lb)
+        remaining = breaks_to_skip
+        carry = b""
+        absolute = start_offset
+        with open(self.path, "rb") as source:
+            source.seek(start_offset)
+            while True:
+                chunk = source.read(LINE_COUNT_CHUNK)
+                if not chunk:
+                    return self.file_size
+                data = carry + chunk
+                search_from = 0
+                while True:
+                    nl = data.find(lb, search_from)
+                    if nl == -1:
+                        break
+                    remaining -= 1
+                    if remaining == 0:
+                        return absolute - len(carry) + nl + ll
+                    search_from = nl + ll
+                absolute += len(chunk)
+                if ll > 1:
+                    carry = data[-(ll - 1):]
+
+    def _count_breaks_between(self, start: int, end: int) -> int:
+        """Interruzioni di riga in [start, end): scansione boundata da checkpoint."""
+        if end <= start:
+            return 0
+        lb = self._line_break_bytes()
+        ll = len(lb)
+        count = 0
+        carry = b""
+        remaining = end - start
+        with open(self.path, "rb") as source:
+            source.seek(start)
+            while remaining > 0:
+                chunk = source.read(min(LINE_COUNT_CHUNK, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                data = carry + chunk
+                count += data.count(lb)
+                if ll > 1:
+                    carry = data[-(ll - 1):]
+        return count
+
     def jump_to_fraction(self, pct: float) -> str:
         """Salta a un punto approssimato del file (0.0–1.0), allineando in
         avanti al prossimo \\n. Ricomincia una nuova sequenza di navigazione
@@ -383,7 +520,11 @@ class PagedDocument:
         pct = max(0.0, min(1.0, pct))
         target = self._bom_len + int((self.file_size - self._bom_len) * pct)
         aligned = self._align_forward(target)
-        line_start = self._count_lines_before(aligned)
+        if self._checkpoints is not None:
+            ck_line, ck_off = self._checkpoint_for_offset(aligned)
+            line_start = ck_line + self._count_breaks_between(ck_off, aligned)
+        else:
+            line_start = self._count_lines_before(aligned)
         self._history = [(aligned, line_start)]
         self._hist_pos = 0
         return self.read_page_at(aligned, line_start)
@@ -391,7 +532,11 @@ class PagedDocument:
     def jump_to_line(self, line_1based: int) -> str:
         """Load the page containing a global 1-based line number."""
         line = max(1, min(line_1based, self.total_lines))
-        offset = self._find_line_start(line)
+        if self._checkpoints is not None:
+            ck_line, ck_off = self._checkpoint_for_line(line - 1)
+            offset = self._find_line_start_from(ck_off, (line - 1) - ck_line)
+        else:
+            offset = self._find_line_start(line)
         line_start = line - 1
         self._history = [(offset, line_start)]
         self._hist_pos = 0
@@ -536,7 +681,10 @@ class PagedDocument:
         self.file_size = self.path.stat().st_size
         self._file_signature = self._get_file_signature(self.path)
         self._total_lines = None
+        self._checkpoints = None
+        self._index_ready.clear()
         self._history = self._history[: self._hist_pos + 1]
+        self.start_line_index_build()
 
 
 # ─── _SaveWorker ──────────────────────────────────────────────────────────────
@@ -937,6 +1085,9 @@ class LazyLoader(QObject):
         # sostituisci tutto, ecc.) vengono disabilitate altrove riconoscendo
         # questo attributo.
         self._editor._paged_doc = self._paged_view
+        # Indice righe in background: i salti (frazione/riga) lo useranno
+        # invece di riscansionare il file sul GUI thread.
+        self._paged_view.start_line_index_build()
 
         # Barra di stato con info paginazione
         self._attach_pager_ui()
